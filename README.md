@@ -1,4 +1,4 @@
-# UCS
+# UCS (User Centered System)
 
 **UCS** is a small, from-scratch operating system kernel for x86_64 with its
 own bootloader, **Moonshine**. Moonshine is maintained as a **separate
