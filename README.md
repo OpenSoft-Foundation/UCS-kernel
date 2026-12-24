@@ -2,7 +2,7 @@
 
 **UCS** is a small, from-scratch operating system kernel for x86_64 with its
 own bootloader, **Moonshine**. Moonshine is maintained as a **separate
-repository** in [`moonshine/`](moonshine/README.md) and consumed by UCS as a
+repository** at [`moonshine`](https://GitHub.com/OpenSoft-Foundation/moonshine) and consumed by UCS as a
 standalone build/protocol dependency. UCS is written in freestanding C and GNU
 assembly (GAS, Intel syntax) and is designed around a portable kernel base
 that keeps architecture-specific code under `kernel/arch/<arch>/`.
