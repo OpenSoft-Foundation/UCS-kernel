@@ -119,7 +119,8 @@ $(IMAGE): $(MOONSHINE_STAGE1) $(MOONSHINE_STAGE2) $(BUILD)/kernel.bin $(MOONSHIN
 		--stage1 $(MOONSHINE_STAGE1) \
 		--stage2 $(MOONSHINE_STAGE2) \
 		--kernel $(BUILD)/kernel.bin \
-		--output $@
+		--output $@ \
+		--partition --kernel-part 1 --sys-part 2 --user-part 3
 
 # Terminal-only (serial) run; works without a display.
 # 'quit' exits QEMU with status 1 via isa-debug-exit, so ignore it here.

@@ -1,0 +1,12 @@
+{
+  "name": "bash-ucs",
+  "description": "GNU Bash 5.2 port for the UCS x86_64 kernel - static ELF linked above 4 GiB",
+  "version": "0.1.0",
+  "dependencies": ["moonshine"],
+  "scripts": {
+    "fetch": "bash-ucs/scripts/fetch-sources.sh",
+    "musl": "bash-ucs/scripts/build-musl.sh",
+    "bash": "bash-ucs/scripts/build-bash.sh",
+    "test": "python3 bash-ucs/tests/test_payload.py build/bash"
+  }
+}
