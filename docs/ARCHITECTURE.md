@@ -1,0 +1,201 @@
+# UCS Architecture
+
+UCS is a freestanding x86_64 kernel with a custom BIOS bootloader, Moonshine.
+The code is split into a portable kernel core (`kernel/*.c`, `kernel/include`,
+`kernel/mm`, `kernel/drivers`, `kernel/lib`) and an architecture layer under
+`kernel/arch/x86_64`. The build selects the architecture with
+`make ARCH=x86_64`.
+
+## Boot flow (Moonshine)
+
+Moonshine is maintained as a **standalone repository** in `moonshine/` (with
+its own `.git`, Makefile, tests and protocol documentation). UCS does not
+compile any bootloader sources itself: the top-level Makefile invokes the
+Moonshine build and consumes its artifacts.
+
+- `MOONSHINE_DIR` selects the checkout (default `moonshine/`; it can point at
+  a sibling checkout with `make MOONSHINE_DIR=../moonshine`).
+- `make -C $(MOONSHINE_DIR) all` produces `build/stage1.bin` (512-byte MBR at
+  LBA 0) and `build/stage2.bin` (at most 31 sectors at LBA 1..31).
+- `$(MOONSHINE_DIR)/tools/mkimage.py` builds `build/ucs.img` from stage 1,
+  stage 2 and the raw kernel binary at LBA 33, with a 512-byte image header at
+  LBA 32.
+- `$(MOONSHINE_DIR)/include` is on the kernel include path. The canonical
+  boot protocol types and constants are in
+  `moonshine/include/moonshine/bootinfo.h`; the kernel receives the bootinfo
+  structure at `0x5000` in `RDI`.
+
+See [`moonshine/README.md`](../moonshine/README.md) and
+[`moonshine/docs/PROTOCOL.md`](../moonshine/docs/PROTOCOL.md) for the full
+disk layout, E820/bootinfo tables, paging setup and kernel entry state.
+
+## Kernel entry and initialization
+
+`kernel/arch/x86_64/entry.S` is linked first at `0x100000`. It clears the
+kernel BSS, switches to the kernel's own 32 KiB BSS stack, and calls
+`kernel_main(bootinfo)`.
+
+Initialization order in `kernel/kernel.c`:
+
+1. `console_init()` – VGA text console plus COM1 serial.
+2. Validate `bootinfo`, save it, print boot/CPU details.
+3. `cpu_init()` – CPUID vendor/brand/feature detection.
+4. `pmm_init(bi)` – build the frame bitmap from E820, reserve low memory and
+   the kernel image/BSS.
+5. `vmm_init()` – inspect the current page tables; prepare high-half heap
+   mappings.
+6. `heap_init()` and a basic `kmalloc`/`kfree` smoke test.
+7. `gdt_init()` – load the kernel GDT and TSS.
+8. `idt_init()` – load the IDT with exception/IRQ/syscall gates.
+9. `pic_init()`, `timer_init(100)`, `keyboard_init()`.
+10. Unmask IRQ0 (timer) and IRQ1 (keyboard), enable interrupts (`sti`).
+11. `shell_run()` – interactive shell; never expected to return.
+
+## Memory map and paging
+
+Moonshine identity-maps the first 4 GiB using 2 MiB huge pages, so the kernel
+runs with paging enabled at low addresses while the kernel image is at
+`0x100000`. The boot page-table region is `0x10000..0x16000` (PML4, PDPT and
+four page directories).
+
+- **Physical memory**: managed in 4 KiB frames (`kernel/mm/pmm.c`), using a
+  bitmap covering up to 4 GiB (128 KiB bitmap). Frames for low 1 MiB, the
+  boot page tables, the kernel image and BSS are reserved. `pmm_alloc_frame()`
+  returns a zeroed frame.
+- **Virtual memory**: `kernel/arch/x86_64/vmm.c` implements 4-level page-table
+  walks. `vmm_map_page()` creates missing tables as needed and can split
+  2 MiB huge pages into 4 KiB page tables to install fine-grained mappings.
+  User mappings propagate the `VMM_USER` bit through all levels.
+- **Kernel heap**: `kernel/mm/heap.c` manages a region starting at
+  `VMM_HEAP_BASE = 0xffff800000000000` and bounded to 256 MiB. It backs the
+  heap with newly allocated frames mapped into that higher-half range,
+  growing in 64 KiB (or larger) chunks and maintaining a doubly linked list
+  of blocks with coalescing on free. `kmalloc`, `kcalloc`, `kfree`.
+- **Kernel image**: raw binary linked at `0x100000`, BSS cleared by
+  `entry.S`. The actual loaded size is recorded in `bootinfo.kernel_size`.
+
+## CPU, interrupts and exceptions
+
+- **GDT/TSS** (`kernel/arch/x86_64/gdt.c`): null, kernel code `0x08`, kernel
+  data `0x10`, user data `0x18` (selector `0x1B`), user code `0x20` (selector
+  `0x23`), TSS `0x28`. The TSS holds `rsp0`, used by the CPU when taking an
+  interrupt from ring 3.
+- **IDT** (`kernel/arch/x86_64/idt.c`, `isr.S`): 256 entries; CPU exceptions
+  0–31, PIC IRQs mapped to 32–47, and `int 0x80` at vector `0x80` with DPL 3.
+  `isr.S` pushes a uniform `trap_frame_t` containing all general-purpose
+  registers, vector number and error code (a dummy error code for vectors
+  without one).
+- **Dispatch**: exceptions print a diagnostic with vector name, error code
+  and RIP/CS/RFLAGS/CR2 and halt (panic-style). IRQ handlers are called for
+  timer, keyboard, and spurious IRQ7/IRQ15 detection. Unexpected interrupts
+  halt with a message.
+- **PIC** (`kernel/arch/x86_64/pic.c`): 8259A master/slave remapped to
+  vectors 32–47, with IRQ masking helpers.
+- **Timer** (`kernel/arch/x86_64/timer.c`): 8253/8254 channel 0 at 100 Hz;
+  counts ticks, exposes uptime in ms and `timer_sleep_ms()` (busy-waits with
+  `hlt` until the target tick; requires interrupts enabled).
+
+## Devices and consoles
+
+- **VGA text** (`kernel/drivers/vga.c`): 80×25 text console at `0xB8000` with
+  scrolling, cursor tracking, backspace/newline handling, and basic scrolling.
+- **Serial** (`kernel/drivers/serial.c`): COM1 (`0x3F8`) initialized to
+  115200 8N1; polling transmit and non-blocking receive.
+- **Console** (`kernel/console.c`): terminal abstraction used by the shell.
+  Writes go to both VGA and serial (with CRLF translation on serial); input
+  polls the PS/2 keyboard buffer and COM1, sleeping with `hlt` when idle.
+  `console_clear()` clears VGA and sends the ANSI `ESC[2J ESC[H` sequence to
+  the serial terminal.
+- **PS/2 keyboard** (`kernel/drivers/keyboard.c`): IRQ1 scancode handling
+  for set 1, shift/caps/ctrl state, ring buffer consumed by the console.
+  Extended keys (arrows, Home/End, Delete) are translated into the ANSI/VT
+  escape sequences a serial terminal would send, so the shell line editor is
+  input-agnostic.
+- **`kprintf`** (`kernel/lib/kprintf.c`): supports `%s`, `%c`, `%d`, `%u`,
+  `%x`, `%lu`, `%lx`, `%p`, width/zero-padding for some forms, and `%%`.
+
+## Ring 3 and system calls
+
+`kernel/arch/x86_64/user.c` and `user_mode.S` implement a small embedded user
+program (assembled from `user/hello.S`, linked at `0x400000`, embedded via
+`kernel/user_hello_blob.S`).
+
+- `user_run_embedded_hello()` allocates frames for the program image (one or
+  more pages starting at `0x400000`) and two user stack pages ending at
+  `0x800000`, maps them `PRESENT | WRITABLE | USER`, copies the image, and
+  calls `user_mode_enter(entry, user_rsp)`.
+- `user_mode_enter` saves the kernel callee-saved registers, saves the kernel
+  RSP and RFLAGS (disabling interrupts during the transition), loads user
+  data segments, pushes an `iretq` frame for CPL3 (SS `0x1B`, RSP, RFLAGS
+  `0x202`, CS `0x23`, RIP), and executes `iretq`. It sets `rsp0` in the TSS to
+  a dedicated 32 KiB kernel syscall stack before entering user mode.
+- `int 0x80` enters `syscall_dispatch(trap_frame_t *)` in ring 0:
+  - `rax=1` `SYS_WRITE(buf, len)`: validates `len <= 65536` and that every
+    page of `[buf, buf+len)` is user-accessible (`vmm_user_range_ok`), then
+    writes the buffer to the console; returns `len` or `-1`.
+  - `rax=2` `SYS_EXIT(code)`: records the exit code and rewrites the trap
+    frame to return to `user_mode_resume` at CPL0 with interrupts disabled.
+  - Other numbers print a diagnostic and return `-1`.
+- `user_mode_resume` reloads kernel data segments, restores the saved kernel
+  stack, pops callee-saved registers, restores the saved kernel RFLAGS
+  (`popfq`, re-enabling interrupts), and returns from `user_mode_enter()`.
+  The caller then restores the TSS `rsp0`, unmaps and frees user frames, and
+  returns the exit code (the demo exits with 42).
+
+This is a minimal non-preemptive user-mode facility: no filesystem, ELF
+loader, processes, or scheduler exist yet.
+
+## Shell
+
+`kernel/shell.c` is the OS's primary interface: a terminal shell over
+`console_getchar()` with a line editor and built-in commands. It runs in ring
+0 with interrupts enabled.
+
+Line editing:
+
+- Buffer of 128 bytes with a separate cursor position and full-line redraws
+  using only CR, BS and spaces (so VGA and serial terminals stay in sync).
+- History of the last 16 non-duplicate commands; `Up`/`Down` browse history
+  and restore the current draft.
+- `Left`/`Right`/`Home`/`End`, `Delete`/`Backspace`, and `Ctrl+A` (home),
+  `Ctrl+E` (end), `Ctrl+K` (kill to end), `Ctrl+U` (kill line), `Ctrl+W`
+  (delete word), `Ctrl+L` (ANSI clear + redraw), `Ctrl+C` (cancel line).
+- ANSI/VT escape-sequence parser handles CSI (`ESC [`) and SS3 (`ESC O`)
+  cursor/editing sequences, including `ESC [ n ~` forms, with a short timer
+  timeout for a lone ESC. CRLF input is accepted (the LF after CR is
+  swallowed).
+- The `history` command lists the history buffer; `clear` calls
+  `console_clear()`.
+
+`quit` writes to QEMU's `isa-debug-exit` port (`0xF4`) so automated tests and
+`make run` can terminate QEMU; `reboot`, `halt`, and `poweroff` provide machine
+control.
+
+## Portability notes
+
+The intended porting boundary is:
+
+- **Architecture layer** (`kernel/arch/<arch>/`): boot entry, paging/MMU,
+  context switching, interrupts/IDT, timer, port I/O, CPU identification,
+  user-mode transition, and the arch-specific linker script and headers.
+- **Portable core**: kernel init/logic, `kprintf`/string libs, heap
+  implementation over an arch-provided virtual region, PMM logic, shell,
+  console layer and driver interfaces.
+
+The x86_64-specific headers currently live in
+`kernel/arch/x86_64/include/ucs/` (`io.h`, `cpu.h`, `gdt.h`, `idt.h`,
+`pic.h`, `vmm.h`, `user.h`) and are found via `-I$(ARCH_DIR)/include` before
+`-Ikernel/include`. When adding another architecture, implement the
+equivalents of these interfaces plus `entry.S`, `isr.S`, the timer and MMU,
+and update `ARCH_DIR`/linker script selection.
+
+## Future work
+
+- Kernel threads and a scheduler (round-robin over a run queue, context
+  switch, idle thread).
+- Process abstraction, ELF64 loader, and a proper syscall ABI with per-process
+  address spaces (CR3 switching) and user pointer validation on every syscall.
+- Block device / filesystem layer (the ATA PIO reader currently lives in the
+  bootloader; the kernel has no disk driver yet).
+- More drivers (APIC/IOAPIC, PCI enumeration, e1000, virtio, framebuffer).
+- Unit tests in the kernel and CI-friendly automated QEMU tests.
