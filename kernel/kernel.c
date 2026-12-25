@@ -74,16 +74,19 @@ static void boot_heap_smoke_test(void)
     kfree(p);
 }
 
-void kernel_main(const struct moonshine_bootinfo *bi)
+static void kernel_print_about(void)
 {
-    console_init();
-
-    kprintf("\n");
-    kprintf("==============================================\n");
+    kprintf("\n==============================================\n");
     kprintf("  %s\n", UCS_BANNER);
     kprintf("  A small portable-base x86_64 kernel\n");
     kprintf("  Bootloader: Moonshine\n");
+    kprintf("  An %s project\n", UCS_CREDIT);
     kprintf("==============================================\n");
+}
+
+void kernel_main(const struct moonshine_bootinfo *bi)
+{
+    console_init();
 
     if (bi != (const struct moonshine_bootinfo *)(uintptr_t)MOONSHINE_BOOTINFO_ADDR ||
         bi->magic != MOONSHINE_BOOTINFO_MAGIC ||
@@ -147,6 +150,9 @@ void kernel_main(const struct moonshine_bootinfo *bi)
     kprintf("Boot: [ OK ] job queue initialized\n");
     kprintf("Hostname: %s\n", g_hostname);
     kprintf("Boot: [ OK ] kernel ready\n");
+
+    /* Boot diagnostics come first; the UCS about banner closes the boot log. */
+    kernel_print_about();
 
     shell_run();
 

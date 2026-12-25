@@ -17,9 +17,9 @@ Moonshine build and consumes its artifacts.
   a sibling checkout with `make MOONSHINE_DIR=../moonshine`).
 - `make -C $(MOONSHINE_DIR) all` produces `build/stage1.bin` (512-byte MBR at
   LBA 0) and `build/stage2.bin` (at most 31 sectors at LBA 1..31).
-- `$(MOONSHINE_DIR)/tools/mkimage.py` builds `build/ucs.img` from stage 1,
-  stage 2 and the raw kernel binary at LBA 33, with a 512-byte image header at
-  LBA 32.
+- `$(MOONSHINE_DIR)/tools/mkimage.py` builds `../Builds/ucs.img` (shared
+  non-Git output directory) from stage 1, stage 2 and the raw kernel binary
+  at LBA 33, with a 512-byte image header at LBA 32.
 - `$(MOONSHINE_DIR)/include` is on the kernel include path. The canonical
   boot protocol types and constants are in
   `moonshine/include/moonshine/bootinfo.h`; the kernel receives the bootinfo
@@ -35,6 +35,11 @@ disk layout, E820/bootinfo tables, paging setup and kernel entry state.
 kernel BSS, switches to the kernel's own 32 KiB BSS stack, and calls
 `kernel_main(bootinfo)`.
 
+The build generates `build/ucs_version.h` from the short Git commit ID so
+unstable kernels identify themselves as `unstable-<commit-id>`; if Git is not
+available, the version falls back to `unstable-unknown`. `GIT_COMMIT` and
+`UCS_VERSION` can be overridden on the `make` command line.
+
 Initialization order in `kernel/kernel.c`:
 
 1. `console_init()` – VGA text console plus COM1 serial.
@@ -49,7 +54,10 @@ Initialization order in `kernel/kernel.c`:
 8. `idt_init()` – load the IDT with exception/IRQ/syscall gates.
 9. `pic_init()`, `timer_init(100)`, `keyboard_init()`.
 10. Unmask IRQ0 (timer) and IRQ1 (keyboard), enable interrupts (`sti`).
-11. `shell_run()` – interactive shell; never expected to return.
+11. Initialize the filesystem and job queue. All boot diagnostics are printed
+    before the UCS about banner (including the OpenSoft Foundation credit),
+    which closes the boot log.
+12. `shell_run()` – interactive shell; never expected to return.
 
 ## Memory map and paging
 
@@ -159,7 +167,12 @@ Line editing:
   and restore the current draft.
 - `Left`/`Right`/`Home`/`End`, `Delete`/`Backspace`, and `Ctrl+A` (home),
   `Ctrl+E` (end), `Ctrl+K` (kill to end), `Ctrl+U` (kill line), `Ctrl+W`
-  (delete word), `Ctrl+L` (ANSI clear + redraw), `Ctrl+C` (cancel line).
+  (delete word), `Ctrl+L` (ANSI clear + redraw), and `Ctrl+C`.
+- At the prompt, `Ctrl+C` cancels the input line. While a foreground command is
+  running, `Ctrl+C` interrupts it (like a Linux shell's SIGINT); the
+  interruptible wait polls both the PS/2 keyboard and serial input, flushes
+  typed-ahead input on interrupt, and preserves normal type-ahead for the next
+  prompt. This is currently cooperative, so commands such as `sleep` opt in.
 - ANSI/VT escape-sequence parser handles CSI (`ESC [`) and SS3 (`ESC O`)
   cursor/editing sequences, including `ESC [ n ~` forms, with a short timer
   timeout for a lone ESC. CRLF input is accepted (the LF after CR is
@@ -170,15 +183,48 @@ Line editing:
 The shell also supports basic directory navigation:
 
 - `pwd` – print the current working directory
-- `ls` – list files and folders in the current directory
-- `cd <path>` – change directory (e.g. `cd /kernel`, `cd ..`)
+- `ls` – list files and folders in the current directory (`ls /`, `ls /bin`)
+- `cd <path>` – change directory (e.g. `cd /bin`, `cd ..`)
 
-This navigation is driven from a hardcoded root listing maintained in
-`kernel/fs.c` while the full block-device/filesystem layer remains future work.
+This navigation is driven by the hierarchical system-partition filesystem in
+`UCShell/kernel/fs.c`; directory entries and file data are read from disk
+through the ATA PIO driver. The root directory is partition sector 0, and each
+directory block holds up to 16 entries whose `start_sector` points either to
+file data or to a child directory block. The standard 3-partition UCS image
+uses `/bin` for system binaries such as `/bin/bash`; `tools/mkfs.py` writes the
+staged `disk/` tree recursively into the system partition. `fs_read_file()`
+loads a regular file from any directory into a `kmalloc` buffer for tools such
+as `pkgman`.
 
 `quit` writes to QEMU's `isa-debug-exit` port (`0xF4`) so automated tests and
 `make run` can terminate QEMU; `reboot`, `halt`, and `poweroff` provide machine
 control.
+
+### Package manager (`pkgman`)
+
+`pkgman/kernel/pkgman.c` (from the standalone `pkgman` repository, selected
+with `PKGMAN_DIR`) is a native freestanding C port of Auro 1.6.1, exposed as
+the `pkgman` shell command. The Makefile builds demo package sources from
+`packages/` into `build/disk` with `tools/mkpkg.py`, and `tools/mkfs.py`
+writes them into the system partition.
+
+- `.keg`/`.aro` packages are ZIP archives with uncompressed (`ZIP_STORED`)
+  entries. `pkgman` parses the central directory in memory, locates the
+  optional top-level package folder via `keg-name.txt`, rejects absolute or
+  `..` paths, and builds an install manifest mapping `data/`, `lib/`,
+  `desktop/`, `icons/`, and root binaries to `/data`, `/lib`, `/desktop`,
+  `/icons`, and `/bin`.
+- `.ikeg`/`.iaro` descriptors are parsed by a small built-in JSON reader.
+  Required `name` and `download-url` fields are enforced, dependencies are
+  installed when absent (using configured repositories), and SHA-256 checksums
+  are verified unless `--insecure`/`-I` is given. For offline UCS builds the
+  descriptor may point `download-url` at a file on the system partition.
+- Installed manifests and repository configuration live in the kernel heap for
+  the current boot; the existing filesystem is read-only. Network-dependent
+  commands (`get`, `repo`, `update`, and remote `download-url` values) report
+  that networking is unavailable until the networking goal is implemented.
+  `repo` and `add-repo`/`remove-repo` preserve Auro's repository syntax and
+  validation.
 
 ## Portability notes
 
@@ -207,4 +253,6 @@ and update `ARCH_DIR`/linker script selection.
 - Block device / filesystem layer (the ATA PIO reader currently lives in the
   bootloader; the kernel has no disk driver yet).
 - More drivers (APIC/IOAPIC, PCI enumeration, e1000, virtio, framebuffer).
+- Writable filesystem storage for persistent `pkgman` manifests and package
+  installation, plus networking so remote Auro repositories can be fetched.
 - Unit tests in the kernel and CI-friendly automated QEMU tests.

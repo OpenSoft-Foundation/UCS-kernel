@@ -1,11 +1,13 @@
 # UCS (User Centered System)
 
 **UCS** is a small, from-scratch operating system kernel for x86_64 with its
-own bootloader, **Moonshine**. Moonshine is maintained as a **separate
-repository** at [`moonshine`](https://GitHub.com/OpenSoft-Foundation/moonshine) and consumed by UCS as a
-standalone build/protocol dependency. UCS is written in freestanding C and GNU
-assembly (GAS, Intel syntax) and is designed around a portable kernel base
-that keeps architecture-specific code under `kernel/arch/<arch>/`.
+own bootloader, **Moonshine**, developed by the
+[OpenSoft Foundation](https://github.com/OpenSoft-Foundation). Moonshine is
+maintained as a **separate repository** at
+[`moonshine`](https://github.com/OpenSoft-Foundation/moonshine) and consumed by
+UCS as a standalone build/protocol dependency. UCS is written in freestanding
+C and GNU assembly (GAS, Intel syntax) and is designed around a portable
+kernel base that keeps architecture-specific code under `kernel/arch/<arch>/`.
 
 It boots on real PC hardware or QEMU from a raw disk image, enters 64-bit long
 mode, brings up physical/virtual memory management, a kernel heap, interrupts,
@@ -14,13 +16,23 @@ drops to an interactive kernel shell. A small embedded ring-3 program
 demonstrates user mode and `int 0x80` system calls.
 
 ```
+Boot: [ OK ] CPU detected
+...
+Boot: [ OK ] kernel ready
 ==============================================
-  UCS 0.1.0 (x86_64)
+  UCS unstable-<commit-id> (x86_64)
   A small portable-base x86_64 kernel
   Bootloader: Moonshine
+  An OpenSoft Foundation project
 ==============================================
+UCS shell ready. Type 'help' for commands.
 ucs> info
 ```
+
+Unstable builds are named after the short Git commit ID (for example
+`unstable-ff84f86`), generated into `build/ucs_version.h` at build time.
+Override `GIT_COMMIT=...` or `UCS_VERSION=...` when building outside Git or
+for a named release.
 
 UCS is a **terminal-first OS**: it boots straight to an interactive text
 terminal, with no graphical desktop or display server. The same terminal is
@@ -42,22 +54,36 @@ No NASM is required; all assembly uses GNU `as`.
 ## Build and run
 
 ```sh
-make               # build everything -> build/ucs.img
+make               # build everything -> ../Builds/ucs.img
 make kernel        # kernel ELF -> build/kernel.elf, raw binary -> build/kernel.bin
 make boot          # build Moonshine through its own repo/Makefile
 make user          # standalone ring-3 demo binary -> build/user_hello.bin
 make run           # boot in QEMU (serial console on the terminal, no display)
-make run-gui       # boot in QEMU with a display window plus serial output
+make run-tty       # alias for make run (terminal-only/SSH/CI sessions)
+make run-headless  # alias for make run
+make run-gui       # display window + serial if available; terminal fallback
 make test          # automated boot / shell / memory / ring-3 / keyboard tests
-make clean         # clean UCS build/ and the Moonshine checkout's build/
+make clean         # clean UCS build/, ../Builds/ucs.img, and Moonshine's build/
 ```
 
-`MOONSHINE_DIR` defaults to `moonshine/` and can point at a checkout elsewhere
-(for example `make MOONSHINE_DIR=../moonshine`):
-`make -C moonshine test` runs Moonshine's own standalone checks.
+`MOONSHINE_DIR` defaults to `../moonshine` and can point at a checkout
+elsewhere (for example `make MOONSHINE_DIR=../moonshine`):
+`make -C moonshine test` runs Moonshine's own standalone checks. The other
+external source modules use the same configurable-sibling convention:
+`UCSHELL_DIR ?= ../UCShell`, `KADAVAR_DIR ?= ../Kadaver`, and
+`PKGMAN_DIR ?= ../pkgman` (`pkgman` is optional; when its checkout is absent
+the image builds without the `pkgman` shell command).
 
-`build/ucs.img` is a raw disk image (at least 4 MiB) that can be written to a
-USB stick or drive, or booted directly by QEMU/SeaBIOS.
+The sibling `UCS-Build-Tools` repository provides a curses disk-image builder
+(`tools/mkimage_tui.py`) driven by an extensible module registry. Its bundled
+required modules are `UCS-kernel`, `moonshine`, `UCShell`, and `Kadaver`;
+additional modules can be added with JSON manifests via `--modules-dir` or
+`UCS_BUILD_MODULES`.
+
+`../Builds/ucs.img` (outside the git repository, in the shared sibling
+`Builds/` directory) is a raw disk image (at least 4 MiB) that can be written
+to a USB stick or drive, or booted directly by QEMU/SeaBIOS. Override the
+output location with `BUILDS_DIR=...` or `IMAGE=...`.
 
 When running by hand, type `quit` in the UCS shell to exit QEMU via the
 `isa-debug-exit` device (QEMU exits with status 1).
@@ -91,13 +117,33 @@ When running by hand, type `quit` in the UCS shell to exit QEMU via the
 - **Drivers** – 8253/8254 PIT timer at 100 Hz, PS/2 keyboard with scancode
   translation, COM1 serial (output and input), VGA text-mode console mirrored
   to serial.
+- **Filesystem** – read-only hierarchical filesystem on the system partition
+  with directory blocks and file data read through the ATA PIO driver. The
+  standard 3-partition UCS image provides `/bin` for system binaries (for
+  example `/bin/bash`), plus root files such as `/motd` and package fixtures.
 - **Terminal shell** – line editor over serial and PS/2 keyboard with
   command history (`Up`/`Down`), cursor movement (`Left`/`Right`/`Home`/`End`),
-  `Delete`, and Emacs-style keys (`Ctrl+A/E/K/U/W/L/C`). The PS/2 driver
-  translates arrow/edit keys to ANSI sequences so both input paths behave the
-  same. Commands: `help`, `info`, `mem`, `map`, `cpu`, `uptime`, `ticks`,
+  `Delete`, and Emacs-style keys (`Ctrl+A/E/K/U/W/L/C`). `Ctrl+C` cancels the
+  current input line at the prompt or interrupts the foreground command (for
+  example, `sleep`). The PS/2 driver translates arrow/edit keys to ANSI
+  sequences so both input paths behave the same. Commands: `help`, `info`,
+  `mem`, `map`, `cpu`, `uptime`, `ticks`,
   `echo`, `sleep <ms>`, `heaptest`, `runuser`, `history`, `clear`, `version`,
-  `ls`, `cd <path>`, `pwd`, `reboot`, `halt`, `poweroff`, `quit`.
+  `ls`, `cd <path>`, `pwd`, `pkgman`, `reboot`, `halt`, `poweroff`, `quit`.
+- **Package manager (`pkgman`)** – native freestanding C port of
+  [Auro](https://github.com/EliCJonas/auro) 1.6.1, maintained as its own
+  sibling `pkgman` repository (`PKGMAN_DIR`) and integrated as a UCShell
+  command. It supports Auro's `install`, `remove`, `load`, `list`, `repo`,
+  `add-repo`, `remove-repo`, `get`, `update`, `fixperms`, and `help` commands
+  plus `--insecure`/`-I`. Packages are read from the system partition:
+  `.keg`/`.aro` archives use the Auro ZIP layout with uncompressed
+  (`ZIP_STORED`) entries and map `data/`, `lib/`, `desktop/`, `icons/`, and
+  root binaries to `/data`, `/lib`, `/desktop`, `/icons`, and `/bin`.
+  `.ikeg`/`.iaro` descriptors are parsed natively, dependencies are resolved
+  when already installed, and SHA-256 checksums are verified. Installed
+  manifests and repository configuration are kept in the kernel heap until
+  UCS has a writable filesystem; network commands report that networking is
+  not available yet.
 - **Ring 3 + syscalls** – `runuser` maps an embedded user program at
   `0x400000` with a user stack, drops to CPL3 via `iretq`, handles
   `int 0x80` syscalls (`write`, `exit`), validates user buffers, and returns
@@ -122,9 +168,10 @@ When running by hand, type `quit` in the UCS shell to exit QEMU via the
 | `history` | show the command history buffer |
 | `clear` | clear the VGA screen and send ANSI clear to the serial terminal |
 | `version` | print kernel version |
-| `ls` | list files and folders in the current directory |
-| `cd <path>` | change the current directory (`cd /kernel`, `cd ..`) |
+| `ls` | list files and folders in the current directory (`ls /`, `ls /bin`) |
+| `cd <path>` | change the current directory (`cd /bin`, `cd ..`) |
 | `pwd` | print the current directory |
+| `pkgman <command> ...` | package manager ported from Auro (`pkgman help` lists commands) |
 | `reboot` / `halt` / `poweroff` | machine control |
 | `quit` | exit QEMU via `isa-debug-exit` |
 
@@ -144,9 +191,15 @@ kernel/
   include/ucs/         portable kernel headers
   arch/x86_64/         x86_64-specific code and headers
 user/                  embedded ring-3 demo program
-tools/                 test_boot.py (automated QEMU tests)
+disk/                  staged system-partition root; disk/bin holds system binaries
+packages/              package sources built into .keg/.ikeg fixtures for pkgman
+tools/                 test_boot.py, mkfs.py, mkpkg.py (automated tests and disk tools)
 docs/ARCHITECTURE.md   detailed design and memory map
 ```
+
+Shell, filesystem, jobs, package manager, and bootloader sources live in
+their sibling repositories (`UCShell`, `Kadaver`, `pkgman`, `moonshine`); the
+UCS Makefile compiles/invokes them from configurable directory variables.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the kernel architecture,
 memory map, interrupt model and portability notes. Boot flow, disk layout and
@@ -157,13 +210,29 @@ the bootinfo ABI are documented in
 
 `make test` runs `tools/test_boot.py`, which:
 
-1. Boots `build/ucs.img` headless in QEMU, drives the shell over the serial
+1. Boots `../Builds/ucs.img` headless in QEMU, drives the shell over the serial
    console (help, info, E820 map, CPU features, heap test, ring-3 demo, timer
    sleep, echo), exercises terminal editing (Up-arrow history recall,
-   backspace, Ctrl+U line kill, `history`, ANSI `clear`), and checks for
-   expected output and absence of panics, exceptions or leaked escape
-   sequences.
-2. Boots headless with a QEMU monitor socket and injects keys through the
+   backspace, Ctrl+U line kill, `history`, ANSI `clear`), checks filesystem
+   navigation and layout (`ls /`, `ls /bin`, `cat /motd`, `cd /bin`, `pwd`,
+   `cd ..`), exercises `pkgman` (version/help, installing and removing `.keg`
+   packages, loading a checksum-verified `.ikeg` descriptor with dependency
+   handling, listing, and repository configuration), and checks for expected
+   output and absence of panics, exceptions or leaked escape sequences. It
+   also checks that boot diagnostics precede the UCS about banner and that the
+   OpenSoft Foundation credit is shown.
+2. Boots headless and starts a long `sleep`, sends `Ctrl+C` over serial,
+   verifies the foreground command is interrupted, and runs another command.
+3. Boots headless with a QEMU monitor socket and injects keys through the
    emulated PS/2 keyboard using `sendkey`: runs `help`, types `echo kbdtst`,
-   recalls it with the Up arrow, tests Backspace editing, and verifies the
-   keyboard IRQ and ANSI key translation paths.
+   recalls it with the Up arrow, tests Backspace editing and `Ctrl+C`
+   foreground interruption, and verifies the keyboard IRQ and ANSI key
+   translation paths.
+
+## Credits
+
+UCS and Moonshine are developed by the
+[OpenSoft Foundation](https://github.com/OpenSoft-Foundation).
+
+`pkgman` is a native C port of [Auro](https://github.com/EliCJonas/auro) by
+Eli Jonas, used under the MIT License.

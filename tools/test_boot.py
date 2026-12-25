@@ -1,1 +1,1 @@
-/home/ecjonas/Projects/UCS/ToolsRepo/tools/test_boot.py
+../../UCS-Build-Tools/tools/test_boot.py

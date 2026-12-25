@@ -1,1 +1,1 @@
-/home/ecjonas/Projects/UCS/ToolsRepo/tools/mkfs.py
+../../UCS-Build-Tools/tools/mkfs.py
