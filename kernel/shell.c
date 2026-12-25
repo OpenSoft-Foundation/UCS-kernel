@@ -8,6 +8,7 @@
 #include <ucs/vmm.h>
 #include <ucs/heap.h>
 #include <ucs/kernel.h>
+#include <ucs/fs.h>
 #include <moonshine/bootinfo.h>
 #include <ucs/vga.h>
 #include <ucs/user.h>
@@ -16,7 +17,7 @@
 #define SHELL_ARG_MAX  16
 #define SHELL_HISTORY_MAX 16
 
-static const char shell_prompt[] = "ucs> ";
+static const char shell_prompt[] = "UCShell> ";
 
 static char shell_history[SHELL_HISTORY_MAX][SHELL_LINE_MAX];
 static int shell_history_count;
@@ -62,7 +63,7 @@ static void shell_copy_line(char *dst, size_t max, const char *src)
 
 static void shell_print_prompt(void)
 {
-    console_puts(shell_prompt);
+    kprintf("ucs:%s> ", fs_cwd());
 }
 
 /* Redraw the input line using only CR, BS and spaces, so it works the same
@@ -376,9 +377,21 @@ static int shell_tokenize(char *line, char **argv, int max_args)
     return argc;
 }
 
+static void cmd_cat(const char *path)
+{
+    if (!path || !path[0]) {
+        kprintf("cat: missing file operand\n");
+        return;
+    }
+    if (fs_cat(path) != 0) {
+        kprintf("cat: %s: no such file\n", path);
+    }
+}
+
 static void cmd_help(void)
 {
-    kprintf("UCS shell commands:\n");
+    kprintf("UCShell - BusyBox-like utilities for UCS\n");
+    kprintf("Commands:\n");
     kprintf("  help        show this help\n");
     kprintf("  info        kernel, boot, CPU and memory summary\n");
     kprintf("  mem         physical memory and heap statistics\n");
@@ -393,10 +406,15 @@ static void cmd_help(void)
     kprintf("  history     show command history\n");
     kprintf("  clear       clear the terminal (VGA + ANSI serial)\n");
     kprintf("  version     print kernel version\n");
+    kprintf("  cat <file>  print file contents\n");
+    kprintf("  pwd         print current directory\n");
+    kprintf("  ls          list directory contents\n");
+    kprintf("  cd <path>   change current directory\n");
+    kprintf("  cat <file>  print file contents\n");
     kprintf("  reboot      reboot the machine\n");
     kprintf("  halt        stop the CPU\n");
     kprintf("  poweroff    attempt ACPI power-off\n");
-    kprintf("  quit        exit QEMU when isa-debug-exit is attached\n");
+    kprintf("  quit        exit QEMU via isa-debug-exit\n");
 }
 
 static void cmd_info(void)
@@ -536,6 +554,27 @@ static void cmd_history(void)
         kprintf("%3d  %s\n", i + 1, shell_history[i]);
 }
 
+static void cmd_pwd(void)
+{
+    kprintf("current directory: %s\n", fs_cwd());
+}
+
+static void cmd_ls(const char *path)
+{
+    fs_list_dir(path);   /* NULL path lists the current directory */
+}
+
+static void cmd_cd(const char *path)
+{
+    if (!path) {
+        kprintf("cd: missing directory\n");
+        return;
+    }
+    if (fs_cd(path) != 0) {
+        kprintf("cd: %s: no such directory\n", path);
+    }
+}
+
 static void shell_execute(char *line)
 {
     char *argv[SHELL_ARG_MAX];
@@ -599,6 +638,14 @@ static void shell_execute(char *line)
         kprintf("quit: requesting debug exit\n");
         cpu_debug_exit(0);
         cpu_poweroff();
+    } else if (strcmp(cmd, "pwd") == 0) {
+        cmd_pwd();
+    } else if (strcmp(cmd, "ls") == 0) {
+        cmd_ls(argc > 1 ? argv[1] : NULL);
+    } else if (strcmp(cmd, "cat") == 0) {
+        cmd_cat(argc > 1 ? argv[1] : NULL);
+    } else if (strcmp(cmd, "cd") == 0) {
+        cmd_cd(argc > 1 ? argv[1] : NULL);
     } else {
         kprintf("unknown command: %s (type 'help')\n", cmd);
     }

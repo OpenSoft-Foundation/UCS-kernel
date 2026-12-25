@@ -40,6 +40,7 @@ KERNEL_C_SRCS := \
 	kernel/kernel.c \
 	kernel/console.c \
 	kernel/shell.c \
+	kernel/fs.c \
 	kernel/lib/string.c \
 	kernel/lib/kprintf.c \
 	$(ARCH_DIR)/gdt.c \
@@ -52,6 +53,7 @@ KERNEL_C_SRCS := \
 	kernel/drivers/vga.c \
 	kernel/drivers/serial.c \
 	kernel/drivers/keyboard.c \
+	kernel/drivers/ata.c \
 	kernel/mm/pmm.c \
 	kernel/mm/heap.c
 

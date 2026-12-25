@@ -13,6 +13,7 @@
 #include <ucs/vmm.h>
 #include <ucs/heap.h>
 #include <ucs/shell.h>
+#include <ucs/fs.h>
 #include <stdarg.h>
 
 static const struct moonshine_bootinfo *g_bootinfo;
@@ -113,6 +114,7 @@ void kernel_main(const struct moonshine_bootinfo *bi)
     interrupts_enable();
     kprintf("Interrupts enabled.\n");
 
+    fs_init();
     shell_run();
 
     panic("shell returned unexpectedly");

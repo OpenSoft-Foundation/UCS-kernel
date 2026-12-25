@@ -97,7 +97,7 @@ When running by hand, type `quit` in the UCS shell to exit QEMU via the
   translates arrow/edit keys to ANSI sequences so both input paths behave the
   same. Commands: `help`, `info`, `mem`, `map`, `cpu`, `uptime`, `ticks`,
   `echo`, `sleep <ms>`, `heaptest`, `runuser`, `history`, `clear`, `version`,
-  `reboot`, `halt`, `poweroff`, `quit`.
+  `ls`, `cd <path>`, `pwd`, `reboot`, `halt`, `poweroff`, `quit`.
 - **Ring 3 + syscalls** – `runuser` maps an embedded user program at
   `0x400000` with a user stack, drops to CPL3 via `iretq`, handles
   `int 0x80` syscalls (`write`, `exit`), validates user buffers, and returns
@@ -122,6 +122,9 @@ When running by hand, type `quit` in the UCS shell to exit QEMU via the
 | `history` | show the command history buffer |
 | `clear` | clear the VGA screen and send ANSI clear to the serial terminal |
 | `version` | print kernel version |
+| `ls` | list files and folders in the current directory |
+| `cd <path>` | change the current directory (`cd /kernel`, `cd ..`) |
+| `pwd` | print the current directory |
 | `reboot` / `halt` / `poweroff` | machine control |
 | `quit` | exit QEMU via `isa-debug-exit` |
 

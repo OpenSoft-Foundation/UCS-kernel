@@ -167,6 +167,15 @@ Line editing:
 - The `history` command lists the history buffer; `clear` calls
   `console_clear()`.
 
+The shell also supports basic directory navigation:
+
+- `pwd` – print the current working directory
+- `ls` – list files and folders in the current directory
+- `cd <path>` – change directory (e.g. `cd /kernel`, `cd ..`)
+
+This navigation is driven from a hardcoded root listing maintained in
+`kernel/fs.c` while the full block-device/filesystem layer remains future work.
+
 `quit` writes to QEMU's `isa-debug-exit` port (`0xF4`) so automated tests and
 `make run` can terminate QEMU; `reboot`, `halt`, and `poweroff` provide machine
 control.
