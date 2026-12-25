@@ -13,6 +13,16 @@
 #include <ucs/vga.h>
 #include <ucs/user.h>
 
+#define HAVE_ATA 1
+
+#ifdef HAVE_ATA
+#include <ucs/ata.h>
+#endif
+
+#include <stdlib.h>
+#include <ctype.h>
+#include <string.h>
+
 #define SHELL_LINE_MAX 128
 #define SHELL_ARG_MAX  16
 #define SHELL_HISTORY_MAX 16
@@ -412,6 +422,7 @@ static void cmd_help(void)
     kprintf("  ls          list directory contents\n");
     kprintf("  cd <path>   change current directory\n");
     kprintf("  hostname    show or set hostname\n");
+    kprintf("  ata read    read disk sectors (LBA and count)\n");
     kprintf("  cat <file>  print file contents\n");
     kprintf("  reboot      reboot the machine\n");
     kprintf("  halt        stop the CPU\n");
@@ -550,6 +561,55 @@ static void cmd_heaptest(void)
             hs.used_bytes, hs.free_bytes, hs.blocks);
 }
 
+static void cmd_ata_read(const char *arg)
+{
+    if (!arg || !arg[0]) {
+        kprintf("ata read: missing arguments\n");
+        kprintf("usage: ata read <lba> <sectors>\n");
+        return;
+    }
+    
+    // Parse "<lba> <sectors>" as two whitespace-separated tokens.
+    char *p = arg;
+    int lba = 0;
+    while (*p && *p != ' ') {
+        lba++;
+        p++;
+    }
+    if (*p != ' ') {
+        kprintf("invalid lba token: %s\n", arg);
+        return;
+    }
+    
+    char *next = p + 1;
+    int sectors = 0;
+    while (*next && *next != ' ') {
+        sectors++;
+        next++;
+    }
+    if (*next != '\0' || sectors == 0) {
+        kprintf("invalid sectors token: %s\n", arg);
+        return;
+    }
+    
+    uint8_t buffer[512 * 16];  // 16 sectors = 8KB buffer
+    
+    if (ata_read(lba, sectors, buffer) != true) {
+        kprintf("ata read failed\n");
+        return;
+    }
+    
+    kprintf("Read %u sectors from LBA %u: ", sectors, lba);
+    for (uint32_t i = 0; i < sectors; i++) {
+        kprintf("  LBA %u: ", lba + i);
+        for (int j = 0; j < 16; j++) {
+            kprintf("%02x ", buffer[i * 16 + j]);
+        }
+        kprintf("\n");
+    }
+    kprintf("Read complete.\n");
+}
+
 static void cmd_hostname(const char *arg)
 {
     if (!arg || !arg[0]) {
@@ -663,6 +723,24 @@ static void shell_execute(char *line)
         cmd_cd(argc > 1 ? argv[1] : NULL);
     } else if (strcmp(cmd, "hostname") == 0) {
         cmd_hostname(argc > 1 ? argv[1] : NULL);
+    } else if (strcmp(cmd, "ata") == 0) {
+        if (argc > 2 && strcmp(argv[1], "read") == 0) {
+            // pass "lba sectors" as a single string argument
+            char argbuf[SHELL_LINE_MAX];
+            argbuf[0] = '\0';
+            size_t pos = 0;
+            size_t len2 = strlen(argv[2]);
+            for (size_t i = 0; i < len2 && pos < sizeof(argbuf) - 1; i++) argbuf[pos++] = argv[2][i];
+            if (pos < sizeof(argbuf) - 1) argbuf[pos++] = ' ';
+            if (argc > 3) {
+                size_t len3 = strlen(argv[3]);
+                for (size_t i = 0; i < len3 && pos < sizeof(argbuf) - 1; i++) argbuf[pos++] = argv[3][i];
+            }
+            argbuf[pos] = '\0';
+            cmd_ata_read(argbuf);
+        } else {
+            kprintf("usage: ata read <lba> <sectors>\n");
+        }
     } else {
         kprintf("unknown command: %s (type 'help')\n", cmd);
     }
