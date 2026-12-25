@@ -18,10 +18,29 @@
 #include <stdarg.h>
 
 static const struct moonshine_bootinfo *g_bootinfo;
+static char g_hostname[64] = "ucs";
 
 const struct moonshine_bootinfo *kernel_bootinfo(void)
 {
     return g_bootinfo;
+}
+
+const char *kernel_hostname(void)
+{
+    return g_hostname;
+}
+
+int kernel_set_hostname(const char *name)
+{
+    if (!name || !name[0])
+        return -1;
+    size_t i = 0;
+    while (name[i] && i < sizeof(g_hostname) - 1) {
+        g_hostname[i] = name[i];
+        i++;
+    }
+    g_hostname[i] = '\0';
+    return 0;
 }
 
 void panic(const char *fmt, ...)
@@ -126,6 +145,7 @@ void kernel_main(const struct moonshine_bootinfo *bi)
     job_queue_add(&job_queue, job_startup, NULL, 0xFFFFFFFFu);   // run once immediately
     job_queue_add(&job_queue, job_heartbeat, (void *)(uintptr_t)6000, 6000); // every ~60 sec
     kprintf("Boot: [ OK ] job queue initialized\n");
+    kprintf("Hostname: %s\n", g_hostname);
     kprintf("Boot: [ OK ] kernel ready\n");
 
     shell_run();

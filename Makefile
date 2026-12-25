@@ -19,6 +19,15 @@ IMAGE     := $(BUILD)/ucs.img
 # Point MOONSHINE_DIR at any checkout of it; UCS consumes its build outputs
 # and its canonical boot protocol header.
 MOONSHINE_DIR ?= ../moonshine
+
+# UCShell is maintained as a separate repository for its shell and filesystem
+# implementation. Point UCSHELL_DIR at any checkout of it.
+UCSHELL_DIR ?= /home/ecjonas/Projects/UCS/UCShell
+
+# Kadaver is the systemd-like jobs system repository.
+# Point KADAVAR_DIR at any checkout of it.
+KADAVAR_DIR ?= /home/ecjonas/Projects/UCS/Kadaver
+
 MOONSHINE_STAGE1 := $(MOONSHINE_DIR)/build/stage1.bin
 MOONSHINE_STAGE2 := $(MOONSHINE_DIR)/build/stage2.bin
 MOONSHINE_MKIMAGE := $(MOONSHINE_DIR)/tools/mkimage.py
@@ -29,7 +38,8 @@ CFLAGS    := -std=gnu11 -m64 -ffreestanding -fno-builtin \
              -mcmodel=small -O2 -Wall -Wextra \
              -fno-asynchronous-unwind-tables -fno-unwind-tables \
              -fno-tree-loop-distribute-patterns \
-             -I$(ARCH_DIR)/include -I$(MOONSHINE_DIR)/include -Ikernel/include
+             -I$(ARCH_DIR)/include -I$(MOONSHINE_DIR)/include -Ikernel/include \
+             -I$(KADAVAR_DIR)/kernel/include
 
 ASFLAGS   := --64
 
@@ -41,7 +51,6 @@ KERNEL_C_SRCS := \
 	kernel/console.c \
 	kernel/shell.c \
 	kernel/fs.c \
-	kernel/jobs.c \
 	kernel/lib/string.c \
 	kernel/lib/kprintf.c \
 	$(ARCH_DIR)/gdt.c \
@@ -66,7 +75,12 @@ KERNEL_S_SRCS := \
 
 KERNEL_OBJS := \
 	$(patsubst kernel/%.c,$(BUILD)/kernel/%.o,$(KERNEL_C_SRCS)) \
-	$(patsubst kernel/%.S,$(BUILD)/kernel/%.o,$(KERNEL_S_SRCS))
+	$(patsubst kernel/%.S,$(BUILD)/kernel/%.o,$(KERNEL_S_SRCS)) \
+	$(BUILD)/kernel/jobs.o
+
+$(BUILD)/kernel/jobs.o: $(KADAVAR_DIR)/kernel/jobs.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
 
 QEMU_FLAGS := -drive format=raw,file=$(IMAGE) -m 128M -no-reboot \
               -device isa-debug-exit,iobase=0xf4,iosize=0x04
@@ -95,6 +109,10 @@ $(BUILD)/user_hello.bin: $(BUILD)/user_hello.o user/linker.ld
 $(BUILD)/kernel/user_hello_blob.o: $(BUILD)/user_hello.bin
 
 $(BUILD)/kernel/%.o: kernel/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/kernel/%.o: $(KADAVAR_DIR)/kernel/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 

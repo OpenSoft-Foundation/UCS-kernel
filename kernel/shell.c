@@ -411,6 +411,7 @@ static void cmd_help(void)
     kprintf("  pwd         print current directory\n");
     kprintf("  ls          list directory contents\n");
     kprintf("  cd <path>   change current directory\n");
+    kprintf("  hostname    show or set hostname\n");
     kprintf("  cat <file>  print file contents\n");
     kprintf("  reboot      reboot the machine\n");
     kprintf("  halt        stop the CPU\n");
@@ -549,6 +550,19 @@ static void cmd_heaptest(void)
             hs.used_bytes, hs.free_bytes, hs.blocks);
 }
 
+static void cmd_hostname(const char *arg)
+{
+    if (!arg || !arg[0]) {
+        kprintf("hostname: %s\n", kernel_hostname());
+        return;
+    }
+    if (kernel_set_hostname(arg) != 0) {
+        kprintf("hostname: name too long (max 63 chars)\n");
+        return;
+    }
+    kprintf("hostname set to %s\n", kernel_hostname());
+}
+
 static void cmd_history(void)
 {
     for (int i = 0; i < shell_history_count; i++)
@@ -647,6 +661,8 @@ static void shell_execute(char *line)
         cmd_cat(argc > 1 ? argv[1] : NULL);
     } else if (strcmp(cmd, "cd") == 0) {
         cmd_cd(argc > 1 ? argv[1] : NULL);
+    } else if (strcmp(cmd, "hostname") == 0) {
+        cmd_hostname(argc > 1 ? argv[1] : NULL);
     } else {
         kprintf("unknown command: %s (type 'help')\n", cmd);
     }

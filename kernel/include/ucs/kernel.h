@@ -9,3 +9,5 @@
 
 const struct moonshine_bootinfo *kernel_bootinfo(void);
 void panic(const char *fmt, ...) NORETURN;
+const char *kernel_hostname(void);
+int kernel_set_hostname(const char *name);
