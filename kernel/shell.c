@@ -17,7 +17,7 @@
 #define SHELL_ARG_MAX  16
 #define SHELL_HISTORY_MAX 16
 
-static const char shell_prompt[] = "UCShell> ";
+static const char shell_prompt[] = "ucs> ";
 
 static char shell_history[SHELL_HISTORY_MAX][SHELL_LINE_MAX];
 static int shell_history_count;
@@ -63,7 +63,7 @@ static void shell_copy_line(char *dst, size_t max, const char *src)
 
 static void shell_print_prompt(void)
 {
-    kprintf("ucs:%s> ", fs_cwd());
+    kprintf("ucs> ");
 }
 
 /* Redraw the input line using only CR, BS and spaces, so it works the same
@@ -391,6 +391,7 @@ static void cmd_cat(const char *path)
 static void cmd_help(void)
 {
     kprintf("UCShell - BusyBox-like utilities for UCS\n");
+    kprintf("UCS shell commands:\n");
     kprintf("Commands:\n");
     kprintf("  help        show this help\n");
     kprintf("  info        kernel, boot, CPU and memory summary\n");

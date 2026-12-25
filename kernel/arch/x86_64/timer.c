@@ -1,5 +1,6 @@
 #include <ucs/timer.h>
 #include <ucs/io.h>
+#include <ucs/jobs.h>
 
 /* x86 PC programmable interval timer (8253/8254), channel 0. */
 #define PIT_CHANNEL0 0x40
@@ -32,6 +33,7 @@ void timer_init(uint32_t hz)
 void timer_on_irq(void)
 {
     timer_tick_count++;
+    job_queue_tick(&job_queue, timer_tick_count);
 }
 
 uint64_t timer_ticks(void)

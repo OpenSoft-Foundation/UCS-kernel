@@ -14,6 +14,7 @@
 #include <ucs/heap.h>
 #include <ucs/shell.h>
 #include <ucs/fs.h>
+#include <ucs/jobs.h>
 #include <stdarg.h>
 
 static const struct moonshine_bootinfo *g_bootinfo;
@@ -80,24 +81,27 @@ void kernel_main(const struct moonshine_bootinfo *bi)
     cpu_init();
     const struct cpu_info *cpu = cpu_get_info();
     kprintf("CPU:      %s %s\n", cpu->vendor, cpu->brand);
+    kprintf("Boot: [ OK ] CPU detected\n");
 
     kprintf("Memory:   physical frame allocator...\n");
     pmm_init(bi);
     vmm_init();
     heap_init();
+    kprintf("Boot: [ OK ] memory manager ready\n");
 
     struct pmm_stats ps;
     pmm_get_stats(&ps);
     kprintf("Memory:   usable %lu MiB, free %lu MiB (%lu frames)\n",
             ps.usable_bytes >> 20, ps.free_bytes >> 20, ps.free_frames);
-
     boot_heap_smoke_test();
     kprintf("Heap:     online at %p (smoke test passed)\n",
             (void *)(uintptr_t)VMM_HEAP_BASE);
+    kprintf("Boot: [ OK ] heap online\n");
 
     gdt_init();
     kprintf("GDT/TSS:  loaded (kernel code 0x%x, TSS 0x%x)\n",
             GDT_KERNEL_CODE, GDT_TSS);
+    kprintf("Boot: [ OK ] GDT/TSS loaded\n");
 
     idt_init();
     pic_init();
@@ -109,12 +113,21 @@ void kernel_main(const struct moonshine_bootinfo *bi)
 
     kprintf("IDT/PIC:  ready, timer at %u Hz\n", timer_hz());
     kprintf("Input:    PS/2 keyboard + COM1 serial\n");
+    kprintf("Boot: [ OK ] IDT/PIC/timer/keyboard ready\n");
     kprintf("\n");
 
     interrupts_enable();
     kprintf("Interrupts enabled.\n");
 
     fs_init();
+    kprintf("Boot: [ OK ] filesystem initialized\n");
+
+    job_queue_init(&job_queue);
+    job_queue_add(&job_queue, job_startup, NULL, 0xFFFFFFFFu);   // run once immediately
+    job_queue_add(&job_queue, job_heartbeat, (void *)(uintptr_t)6000, 6000); // every ~60 sec
+    kprintf("Boot: [ OK ] job queue initialized\n");
+    kprintf("Boot: [ OK ] kernel ready\n");
+
     shell_run();
 
     panic("shell returned unexpectedly");

@@ -41,6 +41,7 @@ KERNEL_C_SRCS := \
 	kernel/console.c \
 	kernel/shell.c \
 	kernel/fs.c \
+kernel/jobs.c \
 	kernel/lib/string.c \
 	kernel/lib/kprintf.c \
 	$(ARCH_DIR)/gdt.c \
