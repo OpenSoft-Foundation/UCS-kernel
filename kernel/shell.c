@@ -569,26 +569,33 @@ static void cmd_ata_read(const char *arg)
         return;
     }
     
-    // Parse "<lba> <sectors>" as two whitespace-separated tokens.
-    char *p = arg;
-    int lba = 0;
+    // Parse "<lba> <sectors>" as two whitespace-separated integers.
+    uint32_t lba = 0;
+    uint32_t sectors = 0;
+    char *p = (char *)arg;
+    int digits = 0;
     while (*p && *p != ' ') {
-        lba++;
+        if (*p >= '0' && *p <= '9') {
+            lba = lba * 10 + (*p - '0');
+            digits++;
+        }
         p++;
     }
-    if (*p != ' ') {
-        kprintf("invalid lba token: %s\n", arg);
+    if (*p != ' ' || digits == 0) {
+        kprintf("invalid lba: %s\n", arg);
         return;
     }
     
     char *next = p + 1;
-    int sectors = 0;
-    while (*next && *next != ' ') {
-        sectors++;
+    while (*next) {
+        if (*next >= '0' && *next <= '9') {
+            sectors = sectors * 10 + (*next - '0');
+            digits++;
+        }
         next++;
     }
-    if (*next != '\0' || sectors == 0) {
-        kprintf("invalid sectors token: %s\n", arg);
+    if (digits == 0) {
+        kprintf("invalid sectors: %s\n", arg);
         return;
     }
     
