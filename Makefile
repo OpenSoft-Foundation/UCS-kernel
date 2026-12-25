@@ -18,7 +18,7 @@ IMAGE     := $(BUILD)/ucs.img
 # Moonshine is maintained as a separate repository (see moonshine/README.md).
 # Point MOONSHINE_DIR at any checkout of it; UCS consumes its build outputs
 # and its canonical boot protocol header.
-MOONSHINE_DIR ?= moonshine
+MOONSHINE_DIR ?= ../moonshine
 MOONSHINE_STAGE1 := $(MOONSHINE_DIR)/build/stage1.bin
 MOONSHINE_STAGE2 := $(MOONSHINE_DIR)/build/stage2.bin
 MOONSHINE_MKIMAGE := $(MOONSHINE_DIR)/tools/mkimage.py
@@ -41,7 +41,7 @@ KERNEL_C_SRCS := \
 	kernel/console.c \
 	kernel/shell.c \
 	kernel/fs.c \
-kernel/jobs.c \
+	kernel/jobs.c \
 	kernel/lib/string.c \
 	kernel/lib/kprintf.c \
 	$(ARCH_DIR)/gdt.c \
