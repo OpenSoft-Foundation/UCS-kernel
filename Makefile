@@ -39,7 +39,7 @@ CFLAGS    := -std=gnu11 -m64 -ffreestanding -fno-builtin \
              -fno-asynchronous-unwind-tables -fno-unwind-tables \
              -fno-tree-loop-distribute-patterns \
              -I$(ARCH_DIR)/include -I$(MOONSHINE_DIR)/include -Ikernel/include \
-             -I$(KADAVAR_DIR)/kernel/include
+             -I$(KADAVAR_DIR)/kernel/include -I$(UCSHELL_DIR)/kernel/include
 
 ASFLAGS   := --64
 
@@ -49,8 +49,6 @@ KERNEL_LDFLAGS := -m elf_x86_64 -nostdlib -z noexecstack --build-id=none \
 KERNEL_C_SRCS := \
 	kernel/kernel.c \
 	kernel/console.c \
-	kernel/shell.c \
-	kernel/fs.c \
 	kernel/lib/string.c \
 	kernel/lib/kprintf.c \
 	$(ARCH_DIR)/gdt.c \
@@ -76,7 +74,19 @@ KERNEL_S_SRCS := \
 KERNEL_OBJS := \
 	$(patsubst kernel/%.c,$(BUILD)/kernel/%.o,$(KERNEL_C_SRCS)) \
 	$(patsubst kernel/%.S,$(BUILD)/kernel/%.o,$(KERNEL_S_SRCS)) \
+	$(BUILD)/kernel/shell.o \
+	$(BUILD)/kernel/fs.o \
 	$(BUILD)/kernel/jobs.o
+
+# UCShell (shell + filesystem) and Kadaver (jobs) are maintained in separate
+# repositories; UCS compiles them from UCSHELL_DIR / KADAVAR_DIR.
+$(BUILD)/kernel/shell.o: $(UCSHELL_DIR)/kernel/shell.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/kernel/fs.o: $(UCSHELL_DIR)/kernel/fs.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/kernel/jobs.o: $(KADAVAR_DIR)/kernel/jobs.c
 	@mkdir -p $(dir $@)
