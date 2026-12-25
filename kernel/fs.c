@@ -52,6 +52,8 @@ static const fs_entry fs_entries[] = {
     { "/README.md",       false, "# UCS (User Centered System)\n\nUCS is a small, from-scratch operating system kernel for x86_64.\n" },
     { "/Makefile",        false, "# UCS build system\n\nCC := gcc\nARCH := x86_64\n" },
     { "/ucs.img",         false, "[UCS disk image, 32 MiB]\n" },
+{ "/bin/bash", false, "#!/usr/bin/env bash\n# bash-ucs port" },
+{ "/bin/bash/func", false, "" },
 };
 
 #define FS_ENTRY_COUNT ((int)(sizeof(fs_entries) / sizeof(fs_entries[0])))
