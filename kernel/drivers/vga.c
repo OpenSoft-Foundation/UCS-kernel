@@ -64,6 +64,16 @@ uint8_t vga_get_attr(void)
     return vga_attr;
 }
 
+int vga_columns(void)
+{
+    return VGA_WIDTH;
+}
+
+int vga_rows(void)
+{
+    return VGA_HEIGHT;
+}
+
 void vga_putc(char c)
 {
     switch (c) {

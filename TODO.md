@@ -1,5 +1,4 @@
 To-do:
-Dynamically resize terminal to screen size
 Write generic drivers
 Add networking
 Multi-user support
@@ -22,7 +21,7 @@ Tackle one goal at a time.
 Target: first stable release, tagged `v0.3` and published as `Lenix v0.3`.
 
 ### Terminal and console
-- [ ] Dynamically resize the terminal to the active screen size
+- [x] Dynamically resize the terminal to the active screen size
 - [ ] Multiple terminal support
 
 ### Processes and users

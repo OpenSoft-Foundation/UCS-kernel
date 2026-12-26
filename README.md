@@ -122,7 +122,10 @@ When running by hand, type `quit` in the UCS shell to exit QEMU via the
   translation, COM1 serial (output and input), VBE linear-framebuffer console
   with an embedded 8x16 VGA font (falling back to VGA text mode), all mirrored
   to serial. The framebuffer console reports its detected resolution and text
-  grid at boot (for example 1024x768x32 as 128x48 text).
+  grid at boot (for example 1024x768x32 as 128x48 text). The active terminal
+  size is tracked by `console_columns()`/`console_rows()` (framebuffer grid or
+  fixed VGA 80x25) and published to the shell as `$COLUMNS`/`$LINES` and
+  `stty size`; ring-3 programs can query it via `ioctl(TIOCGWINSZ)`.
 - **Filesystem** – read-only hierarchical filesystem on the system partition
   with directory blocks and file data read through the ATA PIO driver. The
   standard 3-partition UCS image provides `/bin` for system binaries (for

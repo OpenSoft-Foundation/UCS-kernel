@@ -58,3 +58,17 @@ int console_getchar(void)
         cpu_idle();
     }
 }
+
+int console_columns(void)
+{
+    if (fb_available())
+        return fb_columns();
+    return vga_columns();
+}
+
+int console_rows(void)
+{
+    if (fb_available())
+        return fb_rows();
+    return vga_rows();
+}

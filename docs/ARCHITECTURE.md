@@ -129,7 +129,12 @@ four page directories).
   translation on serial); input polls the PS/2 keyboard buffer and COM1,
   sleeping with `hlt` when idle. `console_clear()` clears VGA and the
   framebuffer and sends the ANSI `ESC[2J ESC[H` sequence to the serial
-  terminal.
+  terminal. `console_columns()`/`console_rows()` report the active terminal
+  size in characters: the framebuffer text grid when a VBE framebuffer is
+  active (for example 128×48 for 1024×768×32), otherwise the fixed VGA 80×25.
+  The shell publishes this as `$COLUMNS`/`$LINES` and `stty size`, and the
+  kernel answers Linux `ioctl(TIOCGWINSZ)` so ring-3 programs such as Bash can
+  query the terminal size.
 - **PS/2 keyboard** (`kernel/drivers/keyboard.c`): IRQ1 scancode handling
   for set 1, shift/caps/ctrl state, ring buffer consumed by the console.
   Extended keys (arrows, Home/End, Delete) are translated into the ANSI/VT

@@ -64,6 +64,16 @@ struct elf64_phdr {
     uint64_t p_align;
 } PACKED;
 
+/* Linux terminal window-size ioctl. */
+#define TIOCGWINSZ 0x5413u
+
+struct winsize {
+    uint16_t ws_row;    /* rows, in characters */
+    uint16_t ws_col;    /* columns, in characters */
+    uint16_t ws_xpixel; /* horizontal size, pixels */
+    uint16_t ws_ypixel; /* vertical size, pixels */
+} __attribute__((packed));
+
 extern const uint8_t user_hello_start[];
 extern const uint8_t user_hello_end[];
 extern uint8_t boot_stack_top[];
@@ -559,7 +569,6 @@ void syscall_dispatch(trap_frame_t *tf)
 
     case 13: /* Linux rt_sigaction */
     case 14: /* Linux rt_sigprocmask */
-    case 16: /* Linux ioctl */
     case 21: /* Linux access */
     case 22: /* Linux pipe */
     case 35: /* Linux nanosleep */
@@ -582,6 +591,35 @@ void syscall_dispatch(trap_frame_t *tf)
             tf->rax = (uint64_t)-38;   /* -ENOSYS stub */
         }
         break;
+
+    case 16: { /* Linux ioctl(fd, request, arg): fd=rdi, request=rsi, arg=rdx */
+        if (linux_abi) {
+            uint64_t fd = tf->rdi;
+            uint64_t request = tf->rsi;
+            uint64_t arg = tf->rdx;
+            (void)fd;
+            if (request == TIOCGWINSZ) {
+                /* Report the active terminal size (framebuffer grid or VGA). */
+                int rows = console_rows();
+                int cols = console_columns();
+                if (rows <= 0)
+                    rows = 25;
+                if (cols <= 0)
+                    cols = 80;
+                if (arg != 0 && vmm_user_range_ok(arg, sizeof(struct winsize))) {
+                    struct winsize *ws = (struct winsize *)(uintptr_t)arg;
+                    ws->ws_row = (uint16_t)rows;
+                    ws->ws_col = (uint16_t)cols;
+                    ws->ws_xpixel = 0;
+                    ws->ws_ypixel = 0;
+                }
+                tf->rax = 0;
+            } else {
+                tf->rax = (uint64_t)-38;   /* -ENOSYS: unsupported ioctl */
+            }
+        }
+        break;
+    }
 
     default:
         klog_write("user: unknown syscall %lu\n", number);
