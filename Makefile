@@ -68,7 +68,11 @@ DISK_SOURCE_DIRS := $(shell find disk -type d 2>/dev/null)
 PKG_SOURCE_FILES := $(shell find packages -type f 2>/dev/null)
 PKG_SOURCE_DIRS := $(shell find packages -type d 2>/dev/null)
 
-CFLAGS    := -std=gnu11 -m64 -ffreestanding -fno-builtin \
+# Pin to baseline x86-64: some distro GCC builds (e.g. Ubuntu amd64v3
+# packages) default to x86-64-v3 and emit BMI2/AVX instructions that older
+# CPUs (and QEMU's default qemu64 model) do not support.
+CFLAGS    := -std=gnu11 -m64 -march=x86-64 -mtune=generic \
+             -ffreestanding -fno-builtin \
              -U_FORTIFY_SOURCE \
              -fno-stack-protector -fno-pic -fno-pie \
              -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \
@@ -85,7 +89,8 @@ ASFLAGS   := --64
 # User-space /bin commands are static ET_EXEC ELF64 binaries linked at
 # 0x400000. They use the small int 0x80 write/exit ABI implemented by the
 # kernel (user/bin/crt0.S calls main(argc/argv stack pointer) and exits).
-USER_BIN_CFLAGS := -std=gnu11 -m64 -ffreestanding -fno-builtin \
+USER_BIN_CFLAGS := -std=gnu11 -m64 -march=x86-64 -mtune=generic \
+                   -ffreestanding -fno-builtin \
                    -fno-stack-protector -fno-pic -fno-pie \
                    -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \
                    -O2 -Wall -Wextra
