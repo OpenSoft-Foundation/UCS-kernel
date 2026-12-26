@@ -120,7 +120,10 @@ When running by hand, type `quit` in the UCS shell to exit QEMU via the
 - **Filesystem** – read-only hierarchical filesystem on the system partition
   with directory blocks and file data read through the ATA PIO driver. The
   standard 3-partition UCS image provides `/bin` for system binaries (for
-  example `/bin/bash`), plus root files such as `/motd` and package fixtures.
+  example `/bin/bash` and the example `/bin/hello`), plus root files such as
+  `/motd` and package fixtures. UCShell resolves a command that is not a
+  builtin as `/bin/<command>` (or an explicit path containing `/`) and runs
+  it as a static ELF64 ring-3 program.
 - **Terminal shell** – line editor over serial and PS/2 keyboard with
   command history (`Up`/`Down`), cursor movement (`Left`/`Right`/`Home`/`End`),
   `Delete`, and Emacs-style keys (`Ctrl+A/E/K/U/W/L/C`). `Ctrl+C` cancels the
@@ -144,10 +147,16 @@ When running by hand, type `quit` in the UCS shell to exit QEMU via the
   manifests and repository configuration are kept in the kernel heap until
   UCS has a writable filesystem; network commands report that networking is
   not available yet.
-- **Ring 3 + syscalls** – `runuser` maps an embedded user program at
-  `0x400000` with a user stack, drops to CPL3 via `iretq`, handles
-  `int 0x80` syscalls (`write`, `exit`), validates user buffers, and returns
-  to the kernel shell with the exit code.
+- **Ring 3 + ELF execution** – UCShell runs commands found in `/bin` and
+  explicit executable paths as static non-PIE ELF64 user programs. The
+  kernel maps PT_LOAD segments and a user stack, passes `argc`/`argv` in
+  SysV stack order, drops to CPL3 via `iretq`, handles `int 0x80` syscalls
+  (`write`, `exit`), validates user buffers, and cleans up mappings on exit.
+  `runuser` still runs the embedded flat-binary demo. `/bin/hello` is a
+  small example command built from `user/bin/hello.c`; dynamically linked
+  binaries such as the host-built `/bin/bash` currently staged on the disk
+  are detected and rejected with a clear diagnostic while the static
+  Bash-UCS port is still in progress.
 - **Panic / diagnostics** – formatted kernel `kprintf` and a serial/VGA panic
   path.
 
@@ -171,6 +180,7 @@ When running by hand, type `quit` in the UCS shell to exit QEMU via the
 | `ls` | list files and folders in the current directory (`ls /`, `ls /bin`) |
 | `cd <path>` | change the current directory (`cd /bin`, `cd ..`) |
 | `pwd` | print the current directory |
+| `<command> [args...]` | run a static ELF64 executable from `/bin/<command>` (or an explicit path) |
 | `pkgman <command> ...` | package manager ported from Auro (`pkgman help` lists commands) |
 | `reboot` / `halt` / `poweroff` | machine control |
 | `quit` | exit QEMU via `isa-debug-exit` |
@@ -190,7 +200,8 @@ kernel/
   mm/                  physical frame allocator and heap
   include/ucs/         portable kernel headers
   arch/x86_64/         x86_64-specific code and headers
-user/                  embedded ring-3 demo program
+user/                  embedded ring-3 demo program and ELF /bin command sources
+user/bin/              example /bin commands (hello) staged into the filesystem
 disk/                  staged system-partition root; disk/bin holds system binaries
 packages/              package sources built into .keg/.ikeg fixtures for pkgman
 tools/                 test_boot.py, mkfs.py, mkpkg.py (automated tests and disk tools)
@@ -215,7 +226,8 @@ the bootinfo ABI are documented in
    sleep, echo), exercises terminal editing (Up-arrow history recall,
    backspace, Ctrl+U line kill, `history`, ANSI `clear`), checks filesystem
    navigation and layout (`ls /`, `ls /bin`, `cat /motd`, `cd /bin`, `pwd`,
-   `cd ..`), exercises `pkgman` (version/help, installing and removing `.keg`
+   `cd ..`), runs `/bin` ELF commands (`hello`, arguments, explicit paths),
+   exercises `pkgman` (version/help, installing and removing `.keg`
    packages, loading a checksum-verified `.ikeg` descriptor with dependency
    handling, listing, and repository configuration), and checks for expected
    output and absence of panics, exceptions or leaked escape sequences. It

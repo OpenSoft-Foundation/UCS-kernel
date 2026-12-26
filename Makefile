@@ -82,6 +82,17 @@ CFLAGS    := -std=gnu11 -m64 -ffreestanding -fno-builtin \
 
 ASFLAGS   := --64
 
+# User-space /bin commands are static ET_EXEC ELF64 binaries linked at
+# 0x400000. They use the small int 0x80 write/exit ABI implemented by the
+# kernel (user/bin/crt0.S calls main(argc/argv stack pointer) and exits).
+USER_BIN_CFLAGS := -std=gnu11 -m64 -ffreestanding -fno-builtin \
+                   -fno-stack-protector -fno-pic -fno-pie \
+                   -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \
+                   -O2 -Wall -Wextra
+USER_BIN_LDFLAGS := -m elf_x86_64 -nostdlib --build-id=none -T user/user.ld
+USER_BIN_NAMES := hello
+USER_BINS := $(addprefix $(BUILD)/bin/,$(USER_BIN_NAMES))
+
 KERNEL_LDFLAGS := -m elf_x86_64 -nostdlib -z noexecstack --build-id=none \
                   -T $(ARCH_DIR)/linker.ld
 
@@ -176,7 +187,7 @@ kernel: $(BUILD)/kernel.bin
 # Build Moonshine through its own standalone build system.
 boot: $(MOONSHINE_STAGE1) $(MOONSHINE_STAGE2)
 
-user: $(BUILD)/user_hello.bin
+user: $(BUILD)/user_hello.bin $(USER_BINS)
 
 # Ring-3 demo program, linked at 0x400000 and embedded into the kernel.
 $(BUILD)/user_hello.o: user/hello.S
@@ -185,6 +196,19 @@ $(BUILD)/user_hello.o: user/hello.S
 
 $(BUILD)/user_hello.bin: $(BUILD)/user_hello.o user/linker.ld
 	$(LD) -m elf_x86_64 -T user/linker.ld -o $@ $(BUILD)/user_hello.o
+
+# /bin command binaries staged onto the system partition.
+$(BUILD)/bin/crt0.o: user/bin/crt0.S
+	@mkdir -p $(dir $@)
+	$(AS) $(ASFLAGS) -o $@ $<
+
+$(BUILD)/bin/%.o: user/bin/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_BIN_CFLAGS) -c $< -o $@
+
+$(BUILD)/bin/%: $(BUILD)/bin/crt0.o $(BUILD)/bin/%.o user/user.ld
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_BIN_LDFLAGS) -o $@ $(BUILD)/bin/crt0.o $(BUILD)/bin/$*.o
 
 $(BUILD)/kernel/user_hello_blob.o: $(BUILD)/user_hello.bin
 
@@ -217,11 +241,12 @@ $(MOONSHINE_STAGE1) $(MOONSHINE_STAGE2): $(BUILD)/moonshine.stamp
 	@test -f $@ || { echo "Moonshine build did not produce $@" >&2; exit 1; }
 
 $(DISK_STAMP): tools/mkpkg.py $(DISK_SOURCE_FILES) $(DISK_SOURCE_DIRS) \
-               $(PKG_SOURCE_FILES) $(PKG_SOURCE_DIRS)
+               $(PKG_SOURCE_FILES) $(PKG_SOURCE_DIRS) $(USER_BINS)
 	@mkdir -p $(BUILD)
 	rm -rf $(DISK_STAGE)
-	mkdir -p $(DISK_STAGE)
+	mkdir -p $(DISK_STAGE)/bin
 	cp -a disk/. $(DISK_STAGE)/
+	cp -a $(USER_BINS) $(DISK_STAGE)/bin/
 	$(PYTHON) tools/mkpkg.py packages/libdemo --out-dir $(DISK_STAGE) \
 		--version 1.0 --description "UCS libdemo dependency package"
 	$(PYTHON) tools/mkpkg.py packages/demo --out-dir $(DISK_STAGE) \

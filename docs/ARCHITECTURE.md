@@ -150,8 +150,32 @@ program (assembled from `user/hello.S`, linked at `0x400000`, embedded via
   The caller then restores the TSS `rsp0`, unmaps and frees user frames, and
   returns the exit code (the demo exits with 42).
 
-This is a minimal non-preemptive user-mode facility: no filesystem, ELF
-loader, processes, or scheduler exist yet.
+The kernel also executes static non-PIE ELF64 binaries from the system
+filesystem (`user_exec_path()` in `user.c`):
+
+- UCShell resolves a command that is not a builtin as `/bin/<command>`
+  (or uses an explicit path containing `/`), reads it with `fs_read_file()`,
+  and calls `user_exec_path(path, argc, argv)`.
+- The ELF loader validates the ELF64 little-endian x86_64 ET_EXEC header and
+  program headers, rejects PIE/dynamic executables and out-of-range or
+  overlapping segments, maps each PT_LOAD segment into the current page table
+  with `VMM_USER` permissions, copies `p_filesz` bytes, and zeroes `p_memsz`
+  tails. Low user images may occupy 4 MiB up to the stack; high non-PIE
+  images are permitted above 4 GiB below the non-canonical hole.
+- A user stack is mapped below `0x800000` and populated with `argc`,
+  `argv[]`, a terminating NULL, and an empty `envp[]`; the binary enters at
+  the ELF entry point with a 16-byte-aligned stack.
+- Binary output and exit use the same `int 0x80` ABI (`write`, `exit`).
+  `user/bin/crt0.S` provides a tiny startup stub that passes the initial
+  stack pointer to `main()` for freestanding C commands such as
+  `user/bin/hello.c` (staged as `/bin/hello`).
+- After `exit`, the kernel restores the TSS `rsp0`, unmaps and frees all
+  user frames, and returns the exit code to the shell.
+
+This remains a single-address-space, non-preemptive facility: there are no
+processes, scheduler, fork/exec, or dynamic linker yet, and the current real
+`/bin/bash` ELF is reported as unsupported until the Bash-UCS port provides a
+static image and the corresponding syscall ABI.
 
 ## Shell
 
