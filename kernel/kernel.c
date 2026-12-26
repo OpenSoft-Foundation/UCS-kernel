@@ -2,10 +2,12 @@
 #include <moonshine/bootinfo.h>
 #include <ucs/console.h>
 #include <ucs/kprintf.h>
+#include <ucs/klog.h>
 #include <ucs/string.h>
 #include <ucs/cpu.h>
 #include <ucs/gdt.h>
 #include <ucs/idt.h>
+#include <ucs/io.h>
 #include <ucs/pic.h>
 #include <ucs/timer.h>
 #include <ucs/keyboard.h>
@@ -16,6 +18,29 @@
 #include <ucs/fs.h>
 #include <ucs/jobs.h>
 #include <stdarg.h>
+
+/* MSRs for fast system call entry (Intel x86-64). */
+#define MSR_EFER    0xC0000080u
+#define MSR_STAR    0xC0000081u
+#define MSR_LSTAR   0xC0000082u
+#define MSR_CSTAR   0xC0000083u
+#define MSR_SFMASK  0xC0000084u
+#define EFER_SCE    (1ULL << 0)
+
+extern void syscall_entry(void);
+
+/* Configure SYSCALL/SYSRET: enable EFER.SCE, point LSTAR at the entry stub,
+ * select kernel code segment 0x08 for syscall entry (SS=CS+8=0x10) and
+ * user code 0x23 for SYSRET (SS=0x2B, unused because the stub uses IRETQ). */
+static void syscall_init(void)
+{
+    write_msr(MSR_EFER, read_msr(MSR_EFER) | EFER_SCE);
+    write_msr(MSR_STAR, ((uint64_t)0x08 << 32) | ((uint64_t)0x23 << 48));
+    write_msr(MSR_LSTAR, (uint64_t)(uintptr_t)syscall_entry);
+    write_msr(MSR_CSTAR, 0);
+    /* Keep rflags as-is on entry (mask cleared bits: none). */
+    write_msr(MSR_SFMASK, 0);
+}
 
 static const struct moonshine_bootinfo *g_bootinfo;
 static char g_hostname[64] = "ucs";
@@ -87,6 +112,7 @@ static void kernel_print_about(void)
 void kernel_main(const struct moonshine_bootinfo *bi)
 {
     console_init();
+    klog_init();
 
     if (bi != (const struct moonshine_bootinfo *)(uintptr_t)MOONSHINE_BOOTINFO_ADDR ||
         bi->magic != MOONSHINE_BOOTINFO_MAGIC ||
@@ -136,7 +162,10 @@ void kernel_main(const struct moonshine_bootinfo *bi)
     kprintf("IDT/PIC:  ready, timer at %u Hz\n", timer_hz());
     kprintf("Input:    PS/2 keyboard + COM1 serial\n");
     kprintf("Boot: [ OK ] IDT/PIC/timer/keyboard ready\n");
+    kprintf("Boot: [ OK ] syscall entry enabled\n");
     kprintf("\n");
+
+    syscall_init();
 
     interrupts_enable();
     kprintf("Interrupts enabled.\n");

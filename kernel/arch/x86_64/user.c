@@ -2,12 +2,15 @@
 #include <ucs/types.h>
 #include <ucs/string.h>
 #include <ucs/kprintf.h>
+#include <ucs/klog.h>
 #include <ucs/console.h>
 #include <ucs/pmm.h>
 #include <ucs/vmm.h>
 #include <ucs/gdt.h>
 #include <ucs/fs.h>
 #include <ucs/heap.h>
+#include <ucs/io.h>
+#include <stdbool.h>
 
 #define USER_PROGRAM_BASE 0x400000ULL
 #define USER_STACK_TOP    0x800000ULL
@@ -102,20 +105,59 @@ static void cleanup_user_mappings(void)
     user_mapped_count = 0;
 }
 
+/* User heap (brk/sbrk arena) for musl-based user programs such as Bash. */
+#define USER_HEAP_BASE 0x5000000000ULL
+static uint64_t user_brk = USER_HEAP_BASE;
+
+/* Anonymous mmap bump allocator, above the brk arena. */
+#define USER_MMAP_BASE 0x6000000000ULL
+static uint64_t user_mmap_next = USER_MMAP_BASE;
+
+/* Extend the brk arena by mapping user pages up to new_break. */
+static int user_brk_extend(uint64_t new_break)
+{
+    uint64_t page = UCS_PAGE_SIZE;
+    if (new_break < user_brk)
+        return 0;
+    new_break = (new_break + page - 1) & ~(page - 1);
+    uint64_t start = user_brk;
+    while (start < new_break) {
+        if (map_user_page(start) != 0)
+            return -1;
+        start += page;
+    }
+    user_brk = new_break;
+    return 0;
+}
+
 void syscall_dispatch(trap_frame_t *tf)
 {
     uint64_t number = tf->rax;
+    bool linux_abi = (tf->err_code == 1);
 
     if (!user_active) {
-        kprintf("user: syscall %lu from inactive context\n", number);
+        klog_write("user: syscall %lu from inactive context\n", number);
         tf->rax = (uint64_t)-1;
         return;
     }
 
+    /* Custom UCS int 0x80 ABI (err_code == 0):
+     *   write(1) = (buf, len)  rdi/rsi;  exit(2) = (code) rdi.
+     * Linux syscall ABI (err_code == 1, `syscall` instruction):
+     *   write(1) = (fd, buf, len) rdi/rsi/rdx;
+     *   exit(60)/exit_group(231) = (code) rdi;
+     *   arch_prctl(158), read(0), close(3), brk(12), mmap(9), writev(20)... */
     switch (number) {
-    case SYS_WRITE: {
-        uint64_t buf = tf->rdi;
-        uint64_t len = tf->rsi;
+    case SYS_WRITE: { /* 1 */
+        uint64_t buf;
+        uint64_t len;
+        if (linux_abi) { /* write(fd, buf, len) */
+            buf = tf->rsi;
+            len = tf->rdx;
+        } else {         /* write(buf, len) */
+            buf = tf->rdi;
+            len = tf->rsi;
+        }
         if (len > 65536 || !vmm_user_range_ok(buf, len)) {
             tf->rax = (uint64_t)-1;
             break;
@@ -125,7 +167,11 @@ void syscall_dispatch(trap_frame_t *tf)
         break;
     }
 
-    case SYS_EXIT: {
+    case SYS_EXIT: { /* 2: custom exit(code); Linux open(path, flags, mode) */
+        if (linux_abi) {
+            tf->rax = (uint64_t)-38;   /* -ENOSYS: open not supported */
+            break;
+        }
         uint64_t code = tf->rdi;
         user_exit_code = code;
 
@@ -141,12 +187,409 @@ void syscall_dispatch(trap_frame_t *tf)
         break;
     }
 
+    case 60:  /* Linux exit(code) */
+    case 231: { /* Linux exit_group(code) */
+        uint64_t code = tf->rdi;
+        user_exit_code = code;
+
+        tf->rax = 0;
+        tf->rip = (uint64_t)(uintptr_t)user_mode_resume;
+        tf->cs = GDT_KERNEL_CODE;
+        tf->rflags = 0x002;
+        tf->rsp = 0;
+        tf->ss = GDT_KERNEL_DATA;
+        break;
+    }
+
+    case 158: { /* Linux arch_prctl(code, addr) */
+        uint64_t code = tf->rdi;
+        uint64_t addr = tf->rsi;
+        if (code == 0x1002) {          /* ARCH_SET_FS */
+            if (!vmm_user_range_ok(addr, 8)) {
+                tf->rax = (uint64_t)-14;   /* -EFAULT */
+                break;
+            }
+            write_msr(0xC0000100u, addr);   /* MSR_FS_BASE */
+            tf->rax = 0;
+        } else if (code == 0x1003) {   /* ARCH_GET_FS */
+            uint64_t fsbase = read_msr(0xC0000100u);
+            if (!vmm_user_range_ok(addr, 8)) {
+                tf->rax = (uint64_t)-14;   /* -EFAULT */
+                break;
+            }
+            *(uint64_t *)(uintptr_t)addr = fsbase;
+            tf->rax = 0;
+        } else if (code == 0x1001) {   /* ARCH_SET_GS */
+            if (!vmm_user_range_ok(addr, 8)) {
+                tf->rax = (uint64_t)-14;   /* -EFAULT */
+                break;
+            }
+            write_msr(0xC0000101u, addr);   /* MSR_GS_BASE */
+            tf->rax = 0;
+        } else if (code == 0x1004) {   /* ARCH_GET_GS */
+            uint64_t gsbase = read_msr(0xC0000101u);
+            if (!vmm_user_range_ok(addr, 8)) {
+                tf->rax = (uint64_t)-14;   /* -EFAULT */
+                break;
+            }
+            *(uint64_t *)(uintptr_t)addr = gsbase;
+            tf->rax = 0;
+        } else {
+            tf->rax = (uint64_t)-38;   /* -ENOSYS */
+        }
+        break;
+    }
+
+    case 0: { /* Linux read(fd, buf, len) */
+        if (linux_abi) {
+            uint64_t buf = tf->rsi;
+            uint64_t len = tf->rdx;
+            if (len > 65536 || !vmm_user_range_ok(buf, len)) {
+                tf->rax = (uint64_t)-14;   /* -EFAULT */
+                break;
+            }
+            /* Minimal stdin: EOF so bash exits after "bash\n". */
+            tf->rax = 0;
+        }
+        break;
+    }
+
+    case 3: { /* Linux close(fd) */
+        if (linux_abi) {
+            tf->rax = 0;
+        }
+        break;
+    }
+
+    case 19: { /* Linux readv(fd, iov, iovcnt): same EOF policy as read */
+        if (linux_abi) {
+            tf->rax = 0;
+        }
+        break;
+    }
+
+    case 20: { /* Linux writev(fd, iov, iovcnt) */
+        if (linux_abi) {
+            struct user_iovec {
+                uint64_t base;
+                uint64_t len;
+            };
+            uint64_t iov = tf->rsi;
+            uint64_t iovcnt = tf->rdx;
+            if (iovcnt > 1024) {
+                tf->rax = (uint64_t)-14;   /* -EINVAL */
+                break;
+            }
+            uint64_t total = 0;
+            for (uint64_t i = 0; i < iovcnt; i++) {
+                uint64_t ent = iov + i * 16;
+                if (!vmm_user_range_ok(ent, 16)) {
+                    tf->rax = (uint64_t)-14;   /* -EFAULT */
+                    break;
+                }
+                struct user_iovec *vec =
+                    (struct user_iovec *)(uintptr_t)ent;
+                if (vec->len > 65536 ||
+                    (vec->len > 0 && !vmm_user_range_ok(vec->base, vec->len))) {
+                    tf->rax = (uint64_t)-14;   /* -EFAULT */
+                    break;
+                }
+                if (vec->len > 0)
+                    console_write((const char *)(uintptr_t)vec->base,
+                                  (size_t)vec->len);
+                total += vec->len;
+            }
+            tf->rax = total;
+        }
+        break;
+    }
+
+    case 12: { /* Linux brk(void *addr) */
+        if (linux_abi) {
+            uint64_t addr = tf->rdi;
+            if (addr == 0) {
+                tf->rax = user_brk;
+            } else if (addr < user_brk) {
+                user_brk = addr;
+                tf->rax = addr;
+            } else {
+                if (user_brk_extend(addr) != 0)
+                    tf->rax = (uint64_t)-12;   /* -ENOMEM */
+                else
+                    tf->rax = addr;
+            }
+        }
+        break;
+    }
+
+    case 9: { /* Linux mmap(addr, len, prot, flags, fd, off): anonymous only */
+        if (linux_abi) {
+            uint64_t len = tf->rsi;
+            uint64_t flags = tf->r10;
+            uint64_t fd = tf->r8;
+            (void)tf->rdi;   /* hint ignored */
+            if ((flags & 0x20) == 0 || fd != (uint64_t)-1) {
+                tf->rax = (uint64_t)-38;   /* -ENOSYS */
+                break;
+            }
+            if (len == 0 || len > 0x10000000) {
+                tf->rax = (uint64_t)-22;   /* -EINVAL */
+                break;
+            }
+            uint64_t page = UCS_PAGE_SIZE;
+            uint64_t pages = (len + page - 1) / page;
+            uint64_t start = user_mmap_next;
+            uint64_t end = start + pages * page;
+            if (end >= USER_HIGH_LIMIT) {
+                tf->rax = (uint64_t)-12;   /* -ENOMEM */
+                break;
+            }
+            for (uint64_t a = start; a < end; a += page) {
+                if (map_user_page(a) != 0) {
+                    tf->rax = (uint64_t)-12;   /* -ENOMEM */
+                    break;
+                }
+            }
+            if (tf->rax == (uint64_t)-12)
+                break;
+            user_mmap_next = end;
+            tf->rax = start;
+        }
+        break;
+    }
+
+    case 11: { /* Linux munmap(addr, len): pages stay until process exit */
+        if (linux_abi) {
+            tf->rax = 0;
+        }
+        break;
+    }
+
+    case 63: { /* Linux uname(struct utsname *name) */
+        if (linux_abi) {
+            uint64_t ptr = tf->rsi;
+            if (!vmm_user_range_ok(ptr, 65536)) {
+                tf->rax = (uint64_t)-14;   /* -EFAULT */
+                break;
+            }
+            uint8_t *u = (uint8_t *)(uintptr_t)ptr;
+            memset(u, 0, 65536);
+            memcpy(u, "ucs", 3);
+            memcpy(u + 65, "ucs", 3);
+            memcpy(u + 65 * 2, "unstable", 8);
+            memcpy(u + 65 * 4, "x86_64", 6);
+            tf->rax = 0;
+        }
+        break;
+    }
+
+    case 79: { /* Linux getcwd(buf, size) */
+        if (linux_abi) {
+            uint64_t buf = tf->rdi;
+            uint64_t size = tf->rsi;
+            const char *cwd = "/";
+            size_t need = strlen(cwd) + 1;
+            if (size < need) {
+                tf->rax = (uint64_t)-34;   /* -ERANGE */
+                break;
+            }
+            if (!vmm_user_range_ok(buf, size)) {
+                tf->rax = (uint64_t)-14;   /* -EFAULT */
+                break;
+            }
+            memcpy((void *)(uintptr_t)buf, cwd, need);
+            tf->rax = need;
+        } else {
+            tf->rax = (uint64_t)-38;   /* -ENOSYS */
+        }
+        break;
+    }
+
+    case 119: { /* Linux gethostname(name, len) */
+        if (linux_abi) {
+            uint64_t ptr = tf->rdi;
+            uint64_t len = tf->rsi;
+            if (len == 0 || !vmm_user_range_ok(ptr, len)) {
+                tf->rax = (uint64_t)-14;   /* -EFAULT */
+                break;
+            }
+            memcpy((void *)(uintptr_t)ptr, "ucs", 3);
+            if (len > 3)
+                ((char *)(uintptr_t)ptr)[3] = '\0';
+            tf->rax = 0;
+        }
+        break;
+    }
+
+    case 110: { /* Linux getppid() */
+        if (linux_abi) {
+            tf->rax = 1;
+        }
+        break;
+    }
+
+    case 228: { /* Linux clock_gettime(clk, tp) */
+        if (linux_abi) {
+            uint64_t tp = tf->rsi;
+            if (tp != 0 && vmm_user_range_ok(tp, 16)) {
+                *(uint64_t *)(uintptr_t)(tp + 0) = 0;
+                *(uint64_t *)(uintptr_t)(tp + 8) = 0;
+            }
+            tf->rax = 0;
+        }
+        break;
+    }
+
+    case 72: { /* Linux fcntl(fd, cmd, ...) */
+        if (linux_abi) {
+            tf->rax = 0;
+        }
+        break;
+    }
+
+    case 4:   /* Linux stat(path, buf): path=rdi, buf=rsi */
+        if (linux_abi) {
+            uint64_t path = tf->rdi;
+            uint64_t buf = tf->rsi;
+            (void)path;
+            if (buf != 0 && vmm_user_range_ok(buf, 48)) {
+                uint8_t sbuf[48];
+                memset(sbuf, 0, sizeof(sbuf));
+                *(uint64_t *)sbuf = 1;               /* st_dev */
+                *(uint64_t *)(sbuf + 8) = 1;         /* st_ino */
+                *(uint32_t *)(sbuf + 16) = 0x41EDu;  /* st_mode = S_IFDIR | 0755 */
+                *(uint32_t *)(sbuf + 20) = 2;        /* st_nlink */
+                memcpy((void *)(uintptr_t)buf, sbuf, 48);
+                tf->rax = 0;
+            } else {
+                tf->rax = (uint64_t)-14;   /* -EFAULT */
+            }
+        } else {
+            tf->rax = (uint64_t)-38;   /* -ENOSYS */
+        }
+        break;
+
+    case 5:   /* Linux fstat(fd, buf): fd=rdi, buf=rsi */
+        if (linux_abi) {
+            uint64_t fd = tf->rdi;
+            uint64_t buf = tf->rsi;
+            if (buf > 0 && vmm_user_range_ok(buf, 48)) {
+                uint8_t sbuf[48];
+                memset(sbuf, 0, sizeof(sbuf));
+                *(uint64_t *)sbuf = 1;               /* st_dev */
+                *(uint64_t *)(sbuf + 8) = 1;         /* st_ino */
+                *(uint32_t *)(sbuf + 16) = 0x41EDu;  /* st_mode = S_IFDIR | 0755 */
+                *(uint32_t *)(sbuf + 20) = 2;        /* st_nlink */
+                memcpy((void *)(uintptr_t)buf, sbuf, 48);
+                tf->rax = 0;
+            } else {
+                tf->rax = (uint64_t)-14;   /* -EFAULT */
+            }
+        } else {
+            tf->rax = (uint64_t)-38;   /* -ENOSYS */
+        }
+        break;
+
+    case 6:   /* Linux lstat(path, buf): path=rdi, buf=rsi */
+        if (linux_abi) {
+            uint64_t buf = tf->rsi;
+            if (buf > 0 && vmm_user_range_ok(buf, 48)) {
+                uint8_t sbuf[48];
+                memset(sbuf, 0, sizeof(sbuf));
+                *(uint64_t *)sbuf = 1;               /* st_dev */
+                *(uint64_t *)(sbuf + 8) = 1;         /* st_ino */
+                *(uint32_t *)(sbuf + 16) = 0x41EDu;  /* st_mode = S_IFDIR | 0755 */
+                *(uint32_t *)(sbuf + 20) = 2;        /* st_nlink */
+                memcpy((void *)(uintptr_t)buf, sbuf, 48);
+                tf->rax = 0;
+            } else {
+                tf->rax = (uint64_t)-14;   /* -EFAULT */
+            }
+        } else {
+            tf->rax = (uint64_t)-38;   /* -ENOSYS */
+        }
+        break;
+
+    case 262: /* Linux fstatat(dirfd, path, buf, flags): dirfd=rdi, path=rsi, buf=rdx, flags=r10 */
+        if (linux_abi) {
+            uint64_t dirfd = tf->rdi;
+            uint64_t path = tf->rsi;
+            uint64_t buf = tf->rdx;
+            int flags = (int)tf->r10;
+            (void)dirfd; (void)path; (void)flags;
+            if (buf > 0 && vmm_user_range_ok(buf, 48)) {
+                uint8_t sbuf[48];
+                memset(sbuf, 0, sizeof(sbuf));
+                *(uint64_t *)sbuf = 1;               /* st_dev */
+                *(uint64_t *)(sbuf + 8) = 1;         /* st_ino */
+                *(uint32_t *)(sbuf + 16) = 0x41EDu;  /* st_mode = S_IFDIR | 0755 */
+                *(uint32_t *)(sbuf + 20) = 2;        /* st_nlink */
+                memcpy((void *)(uintptr_t)buf, sbuf, 48);
+                tf->rax = 0;
+            } else {
+                tf->rax = (uint64_t)-14;   /* -EFAULT */
+            }
+        } else {
+            tf->rax = (uint64_t)-38;   /* -ENOSYS */
+        }
+        break;
+
+    case 269: /* Linux faccessat(path, mode, flags): path=rsi, mode=rdx, flags=r10 */
+        if (linux_abi) {
+            tf->rax = 0;
+        } else {
+            tf->rax = (uint64_t)-38;   /* -ENOSYS */
+        }
+        break;
+
+    case 439: /* Linux faccessat2(path, mode, flags): path=rsi, mode=rdx, flags=r10 */
+        if (linux_abi) {
+            tf->rax = 0;
+        } else {
+            tf->rax = (uint64_t)-38;   /* -ENOSYS */
+        }
+        break;
+
+    case 8: { /* Linux lseek(fd, offset, whence): fd=rdi, offset=rsi, whence=rdx */
+        if (linux_abi) {
+            tf->rax = (uint64_t)-29;   /* -ESPIPE: console i/o is not seekable */
+        }
+        break;
+    }
+
+    case 13: /* Linux rt_sigaction */
+    case 14: /* Linux rt_sigprocmask */
+    case 16: /* Linux ioctl */
+    case 21: /* Linux access */
+    case 22: /* Linux pipe */
+    case 35: /* Linux nanosleep */
+    case 39: /* Linux getpid */
+    case 57: /* Linux fork */
+    case 59: /* Linux execve */
+    case 61: /* Linux wait4 */
+    case 62: /* Linux kill */
+    case 78: /* Linux getdents */
+    case 80: /* Linux chdir */
+    case 95: /* Linux umask */
+    case 99: /* Linux sysinfo */
+    case 100: /* Linux times */
+    case 102: /* Linux getuid */
+    case 104: /* Linux getgid */
+    case 107: /* Linux geteuid */
+    case 108: /* Linux getegid */
+    case 218: /* Linux set_tid_address */
+        if (linux_abi) {
+            tf->rax = (uint64_t)-38;   /* -ENOSYS stub */
+        }
+        break;
+
     default:
-        kprintf("user: unknown syscall %lu\n", number);
+        klog_write("user: unknown syscall %lu\n", number);
         tf->rax = (uint64_t)-1;
         break;
     }
 }
+
 
 static int user_enter(uint64_t entry, uint64_t user_rsp)
 {
@@ -172,7 +615,7 @@ static int user_setup_stack(int argc, char **argv, uint64_t *rsp_out)
 
     for (uint64_t i = 0; i < USER_STACK_PAGES; i++) {
         if (map_user_page(USER_STACK_BASE + i * UCS_PAGE_SIZE) != 0) {
-            kprintf("exec: failed to map user stack\n");
+            klog_printf("exec: failed to map user stack\n");
             return -1;
         }
     }
@@ -185,7 +628,7 @@ static int user_setup_stack(int argc, char **argv, uint64_t *rsp_out)
         const char *arg = argv[i] ? argv[i] : "";
         size_t len = strlen(arg) + 1;
         if (len > sp - USER_STACK_BASE) {
-            kprintf("exec: arguments do not fit on user stack\n");
+            klog_printf("exec: arguments do not fit on user stack\n");
             return -1;
         }
         sp -= len;
@@ -196,7 +639,7 @@ static int user_setup_stack(int argc, char **argv, uint64_t *rsp_out)
     /* Reserve argc, argv[], terminating NULL and an empty envp[]. */
     size_t words = 1 + (size_t)argc + 2;
     if (words * sizeof(uint64_t) > sp - USER_STACK_BASE) {
-        kprintf("exec: arguments do not fit on user stack\n");
+        klog_printf("exec: arguments do not fit on user stack\n");
         return -1;
     }
     sp = (sp - words * sizeof(uint64_t)) & ~0xFULL;
@@ -235,7 +678,7 @@ struct loaded_segment {
 
 static void exec_error(const char *path, const char *reason)
 {
-    kprintf("exec: %s: %s\n", path, reason);
+    klog_printf("exec: %s: %s\n", path, reason);
 }
 
 /* Validate and map a static ET_EXEC ELF64 image. On success returns 0 and
@@ -371,7 +814,7 @@ int user_run_embedded_hello(void)
 {
     size_t size = (size_t)(user_hello_end - user_hello_start);
     if (size == 0 || size > 1024 * 1024) {
-        kprintf("user: invalid embedded image size %lu\n", (unsigned long)size);
+        klog_printf("user: invalid embedded image size %lu\n", (unsigned long)size);
         return -1;
     }
 
@@ -380,7 +823,7 @@ int user_run_embedded_hello(void)
     uint64_t program_pages = (size + UCS_PAGE_SIZE - 1) / UCS_PAGE_SIZE;
     for (uint64_t i = 0; i < program_pages; i++) {
         if (map_user_page(USER_PROGRAM_BASE + i * UCS_PAGE_SIZE) != 0) {
-            kprintf("user: failed to map program page %lu\n", i);
+            klog_printf("user: failed to map program page %lu\n", i);
             cleanup_user_mappings();
             return -1;
         }
@@ -400,7 +843,7 @@ int user_run_embedded_hello(void)
         return -1;
     }
 
-    kprintf("user: entering ring 3 at %p, stack %p, image %lu bytes\n",
+    klog_printf("user: entering ring 3 at %p, stack %p, image %lu bytes\n",
             (void *)(uintptr_t)USER_PROGRAM_BASE,
             (void *)(uintptr_t)user_rsp, (unsigned long)size);
 
@@ -410,7 +853,7 @@ int user_run_embedded_hello(void)
 int user_exec_path(const char *path, int argc, char **argv)
 {
     if (!path || !path[0]) {
-        kprintf("exec: empty path\n");
+        klog_printf("exec: empty path\n");
         return -1;
     }
 

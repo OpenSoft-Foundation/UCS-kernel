@@ -101,6 +101,7 @@ KERNEL_C_SRCS := \
 	kernel/console.c \
 	kernel/lib/string.c \
 	kernel/lib/kprintf.c \
+	kernel/lib/klog.c \
 	$(ARCH_DIR)/gdt.c \
 	$(ARCH_DIR)/idt.c \
 	$(ARCH_DIR)/pic.c \
@@ -119,6 +120,7 @@ KERNEL_S_SRCS := \
 	$(ARCH_DIR)/entry.S \
 	$(ARCH_DIR)/isr.S \
 	$(ARCH_DIR)/user_mode.S \
+	$(ARCH_DIR)/syscall_entry.S \
 	kernel/user_hello_blob.S
 
 KERNEL_OBJS := \

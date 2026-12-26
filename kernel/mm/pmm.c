@@ -114,7 +114,11 @@ void pmm_init(const struct moonshine_bootinfo *bi)
     reserve_range(kernel_start, kernel_end);
 
     pmm_total_frames = pmm_usable_bytes / UCS_PAGE_SIZE;
-    pmm_alloc_hint = 0;
+    /* Start allocations at frame 1025 (> 1 MiB) so frame 1024
+     * (physical address 0x400000, inside the identity-mapped low user
+     * range) is not handed out before it is needed there by a user program.
+     */
+    pmm_alloc_hint = 1025;
 }
 
 uint64_t pmm_alloc_frame(void)
