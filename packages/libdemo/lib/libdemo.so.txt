@@ -1,1 +1,0 @@
-libdemo shared library placeholder
