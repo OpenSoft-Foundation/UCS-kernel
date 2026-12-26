@@ -58,6 +58,20 @@ void cpu_init(void)
         cpuid_raw(0x80000001u, &a, &b, &c, &d);
         cpu_information.ext_features_edx = d;
     }
+
+    /* Enable SSE/SSE2 for user and kernel code:
+     *   CR0: EM=0 (SSE available), TS=0, MP=1
+     *   CR4: OSFXSR=1, OSXMMEXCPT=1 (preserve XMM/YMM on exceptions)
+     * Without OSFXSR, SSE instructions raise #UD even in ring 3. */
+    {
+        uint64_t cr0 = read_cr0();
+        cr0 &= ~((1ULL << 4) | (1ULL << 3));   /* EM=0, TS=0 */
+        cr0 |= (1ULL << 1);                     /* MP=1 */
+        write_cr0(cr0);
+        uint64_t cr4 = read_cr4();
+        cr4 |= (1ULL << 9) | (1ULL << 10);    /* OSFXSR | OSXMMEXCPT */
+        write_cr4(cr4);
+    }
 }
 
 const struct cpu_info *cpu_get_info(void)
