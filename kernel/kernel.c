@@ -1,6 +1,7 @@
 #include <ucs/kernel.h>
 #include <moonshine/bootinfo.h>
 #include <ucs/console.h>
+#include <ucs/framebuffer.h>
 #include <ucs/kprintf.h>
 #include <ucs/klog.h>
 #include <ucs/string.h>
@@ -121,7 +122,15 @@ void kernel_main(const struct moonshine_bootinfo *bi)
               bi ? bi->magic : 0, bi ? bi->version : 0);
     }
     g_bootinfo = bi;
+    fb_init(&bi->framebuffer);
 
+    if (fb_available()) {
+        kprintf("Display:  framebuffer %ux%ux%u (%dx%d text)\n",
+                bi->framebuffer.width, bi->framebuffer.height,
+                bi->framebuffer.bpp, fb_columns(), fb_rows());
+    } else {
+        kprintf("Display:  VGA text console (no framebuffer)\n");
+    }
     kprintf("Bootinfo: drive=0x%x, E820 entries=%u, kernel=%p (%lu bytes)\n",
             bi->boot_drive, bi->e820_count,
             (void *)(uintptr_t)bi->kernel_phys, bi->kernel_size);

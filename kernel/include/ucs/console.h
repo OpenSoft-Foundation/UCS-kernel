@@ -3,7 +3,7 @@
 #include <stddef.h>
 
 void console_init(void);
-void console_clear(void);      /* clear VGA and send ANSI clear to serial */
+void console_clear(void);      /* clear framebuffer/VGA, ANSI clear serial */
 void console_putc(char c);
 void console_write(const char *s, size_t len);
 void console_puts(const char *s);

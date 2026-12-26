@@ -11,9 +11,10 @@ kernel base that keeps architecture-specific code under `kernel/arch/<arch>/`.
 
 It boots on real PC hardware or QEMU from a raw disk image, enters 64-bit long
 mode, brings up physical/virtual memory management, a kernel heap, interrupts,
-the timer, PS/2 keyboard input, VGA text output and a serial console, and then
-drops to an interactive kernel shell. A small embedded ring-3 program
-demonstrates user mode and `int 0x80` system calls.
+the timer, PS/2 keyboard input, a VBE linear-framebuffer text console (with
+VGA text fallback) and a serial console, and then drops to an interactive
+kernel shell. A small embedded ring-3 program demonstrates user mode and
+`int 0x80` system calls.
 
 ```
 Boot: [ OK ] CPU detected
@@ -36,11 +37,12 @@ for a named release.
 
 UCS is a **terminal-first OS**: it boots straight to an interactive text
 terminal, with no graphical desktop or display server. The same terminal is
-mirrored to the VGA text screen and COM1 serial, so it works headless
-(`make run` uses QEMU `-serial stdio -display none`) or on real hardware with
-a serial console. The shell has an ANSI-aware line editor with command
-history, cursor movement and editing keys, plus `clear` that erases both the
-VGA screen and an ANSI serial terminal.
+mirrored to the VBE linear framebuffer when available, the VGA text screen,
+and COM1 serial, so it works headless (`make run` uses QEMU
+`-serial stdio -display none`) or on real hardware with a serial console.
+The shell has an ANSI-aware line editor with command history, cursor movement
+and editing keys, plus `clear` that erases the framebuffer/VGA screen and
+sends ANSI clear to a serial terminal.
 
 ## Requirements
 
@@ -95,16 +97,18 @@ When running by hand, type `quit` in the UCS shell to exit QEMU via the
   - Stage 1 (512-byte MBR) loads stage 2 using BIOS extended disk reads and
     jumps to it.
   - Stage 2 collects the E820 memory map, initializes the screen geometry
-    fields, reads the kernel image from disk with ATA PIO, builds initial
-    2 MiB identity page tables, switches through 32-bit protected mode with
-    PAE into 64-bit long mode, and enters the kernel at `0x100000`.
+    fields, selects a VBE 32-bit direct-color linear framebuffer (preferring
+    1024x768, falling back cleanly if unavailable), reads the kernel image
+    from disk with ATA PIO, builds initial 2 MiB identity page tables,
+    switches through 32-bit protected mode with PAE into 64-bit long mode,
+    and enters the kernel at `0x100000`.
   - Prints progress to both VGA text memory and COM1.
   - Ships its own Makefile, image builder (`tools/mkimage.py`), tests and
     protocol documentation (`docs/PROTOCOL.md`).
 - **Boot protocol** – the canonical layout lives in
   `moonshine/include/moonshine/bootinfo.h`; a fixed `moonshine_bootinfo`
-  structure at `0x5000` carries the E820 map, boot drive, kernel location and
-  screen size.
+  structure at `0x5000` carries the E820 map, boot drive, kernel location,
+  screen size, partition table and VBE framebuffer geometry.
 - **CPU** – CPUID vendor/brand/feature detection.
 - **Physical memory manager** – E820-driven bitmap frame allocator (4 KiB
   frames, zeroed on allocation), reserving low 1 MiB and the kernel image.
@@ -115,8 +119,10 @@ When running by hand, type `quit` in the UCS shell to exit QEMU via the
 - **Interrupts** – own GDT/TSS, IDT with exception and IRQ stubs, 8259 PIC
   remap and spurious-IRQ handling, general-purpose register save/restore.
 - **Drivers** – 8253/8254 PIT timer at 100 Hz, PS/2 keyboard with scancode
-  translation, COM1 serial (output and input), VGA text-mode console mirrored
-  to serial.
+  translation, COM1 serial (output and input), VBE linear-framebuffer console
+  with an embedded 8x16 VGA font (falling back to VGA text mode), all mirrored
+  to serial. The framebuffer console reports its detected resolution and text
+  grid at boot (for example 1024x768x32 as 128x48 text).
 - **Filesystem** – read-only hierarchical filesystem on the system partition
   with directory blocks and file data read through the ATA PIO driver. The
   standard 3-partition UCS image provides `/bin` for system binaries (for
@@ -157,8 +163,8 @@ When running by hand, type `quit` in the UCS shell to exit QEMU via the
   binaries such as the host-built `/bin/bash` currently staged on the disk
   are detected and rejected with a clear diagnostic while the static
   Bash-UCS port is still in progress.
-- **Panic / diagnostics** – formatted kernel `kprintf` and a serial/VGA panic
-  path.
+- **Panic / diagnostics** – formatted kernel `kprintf` and a
+  serial/VGA/framebuffer panic path.
 
 ## Shell quick reference
 
@@ -175,7 +181,7 @@ When running by hand, type `quit` in the UCS shell to exit QEMU via the
 | `heaptest` | exercise `kmalloc`/`kfree` and verify data |
 | `runuser` | run the embedded ring-3 demo (exits with code 42) |
 | `history` | show the command history buffer |
-| `clear` | clear the VGA screen and send ANSI clear to the serial terminal |
+| `clear` | clear the framebuffer/VGA screen and send ANSI clear to the serial terminal |
 | `version` | print kernel version |
 | `ls` | list files and folders in the current directory (`ls /`, `ls /bin`) |
 | `cd <path>` | change the current directory (`cd /bin`, `cd ..`) |
@@ -193,10 +199,10 @@ moonshine/             Moonshine bootloader (own git repo: sources, Makefile,
                        docs/PROTOCOL.md)
 kernel/
   kernel.c             kernel entry, init sequence, panic
-  console.c connection of VGA + serial + keyboard
+  console.c            connection of VGA + framebuffer + serial + keyboard
   shell.c              interactive kernel shell
   lib/                 string/memory functions and kprintf
-  drivers/             VGA text, serial, PS/2 keyboard
+  drivers/             VGA text, framebuffer + 8x16 font, serial, PS/2 keyboard
   mm/                  physical frame allocator and heap
   include/ucs/         portable kernel headers
   arch/x86_64/         x86_64-specific code and headers

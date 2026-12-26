@@ -1,6 +1,7 @@
 #include <ucs/console.h>
 #include <ucs/serial.h>
 #include <ucs/vga.h>
+#include <ucs/framebuffer.h>
 #include <ucs/keyboard.h>
 #include <ucs/cpu.h>
 
@@ -13,6 +14,7 @@ void console_init(void)
 void console_clear(void)
 {
     vga_clear();
+    fb_clear();
     /* ANSI erase-display + cursor-home for serial terminals. */
     static const char ansi_clear[] = "\x1b[2J\x1b[H";
     serial_write(ansi_clear, sizeof(ansi_clear) - 1);
@@ -24,6 +26,7 @@ void console_putc(char c)
         serial_putc('\r');
     serial_putc(c);
     vga_putc(c);
+    fb_putc(c);
 }
 
 void console_write(const char *s, size_t len)

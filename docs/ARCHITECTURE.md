@@ -24,6 +24,11 @@ Moonshine build and consumes its artifacts.
   boot protocol types and constants are in
   `moonshine/include/moonshine/bootinfo.h`; the kernel receives the bootinfo
   structure at `0x5000` in `RDI`.
+- Stage 2 also uses VBE (`INT 10h`) before entering protected mode to select
+  a 32-bit direct-color linear framebuffer mode (preferring 1024x768) and
+  records its address, pitch, geometry, bit depth and RGB masks in the
+  bootinfo framebuffer structure. If VBE is unavailable the structure stays
+  zero and the kernel uses its VGA text fallback.
 
 See [`moonshine/README.md`](../moonshine/README.md) and
 [`moonshine/docs/PROTOCOL.md`](../moonshine/docs/PROTOCOL.md) for the full
@@ -42,8 +47,9 @@ available, the version falls back to `unstable-unknown`. `GIT_COMMIT` and
 
 Initialization order in `kernel/kernel.c`:
 
-1. `console_init()` – VGA text console plus COM1 serial.
-2. Validate `bootinfo`, save it, print boot/CPU details.
+1. `console_init()` – COM1 serial and VGA text console initialization.
+2. Validate `bootinfo`, save it, initialize the framebuffer console from
+   `bi->framebuffer` (`fb_init`), and print boot/display/CPU details.
 3. `cpu_init()` – CPUID vendor/brand/feature detection.
 4. `pmm_init(bi)` – build the frame bitmap from E820, reserve low memory and
    the kernel image/BSS.
@@ -105,15 +111,25 @@ four page directories).
 
 ## Devices and consoles
 
+- **Framebuffer** (`kernel/drivers/framebuffer.c`, `font8x16.c`): VBE linear
+  framebuffer text console driven by the bootinfo geometry. `fb_init()`
+  validates the type, 32/24-bpp mode, pitch, resolution, RGB masks and that
+  the buffer lies in the identity-mapped low 4 GiB; on success it clears the
+  screen and exposes `fb_columns()`/`fb_rows()`. Glyphs from the embedded
+  8x16 VGA bitmap font are rendered pixel-by-pixel, with newline, carriage
+  return, backspace, tab, line wrap and scrolling. If validation fails the
+  framebuffer stays inactive and the kernel console remains on VGA text.
 - **VGA text** (`kernel/drivers/vga.c`): 80×25 text console at `0xB8000` with
   scrolling, cursor tracking, backspace/newline handling, and basic scrolling.
+  It stays active as the framebuffer fallback and is mirrored alongside it.
 - **Serial** (`kernel/drivers/serial.c`): COM1 (`0x3F8`) initialized to
   115200 8N1; polling transmit and non-blocking receive.
 - **Console** (`kernel/console.c`): terminal abstraction used by the shell.
-  Writes go to both VGA and serial (with CRLF translation on serial); input
-  polls the PS/2 keyboard buffer and COM1, sleeping with `hlt` when idle.
-  `console_clear()` clears VGA and sends the ANSI `ESC[2J ESC[H` sequence to
-  the serial terminal.
+  Writes go to VGA, the framebuffer when active, and serial (with CRLF
+  translation on serial); input polls the PS/2 keyboard buffer and COM1,
+  sleeping with `hlt` when idle. `console_clear()` clears VGA and the
+  framebuffer and sends the ANSI `ESC[2J ESC[H` sequence to the serial
+  terminal.
 - **PS/2 keyboard** (`kernel/drivers/keyboard.c`): IRQ1 scancode handling
   for set 1, shift/caps/ctrl state, ring buffer consumed by the console.
   Extended keys (arrows, Home/End, Delete) are translated into the ANSI/VT
@@ -276,7 +292,7 @@ and update `ARCH_DIR`/linker script selection.
   address spaces (CR3 switching) and user pointer validation on every syscall.
 - Block device / filesystem layer (the ATA PIO reader currently lives in the
   bootloader; the kernel has no disk driver yet).
-- More drivers (APIC/IOAPIC, PCI enumeration, e1000, virtio, framebuffer).
+- More drivers (APIC/IOAPIC, PCI enumeration, e1000, virtio).
 - Writable filesystem storage for persistent `pkgman` manifests and package
   installation, plus networking so remote Auro repositories can be fetched.
 - Unit tests in the kernel and CI-friendly automated QEMU tests.
