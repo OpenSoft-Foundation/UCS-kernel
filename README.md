@@ -125,9 +125,7 @@ When running by hand, type `quit` in the UCS shell to exit QEMU via the
   grid at boot (for example 1024x768x32 as 128x48 text). A generic driver
   framework (`kernel/include/ucs/driver.h`, `kernel/drivers/driver.c`) provides
   a common `init`/`read`/`write`/`ioctl` interface and a driver registry; COM1
-  is wrapped as a generic driver named `"com1"`. The shell's `dev` command lists
-  registered drivers and writes to them (`dev`, `dev write com1 ...`). The
-  active terminal size is tracked by `console_columns()`/`console_rows()`
+  is wrapped as a generic driver named `"com1"`. A virtual `/dev` filesystem (`kernel/include/ucs/devfs.h`, `kernel/drivers/devfs.c`) exposes registered drivers as device nodes (for example `/dev/com1`), so `ls /dev` lists devices and `cat /dev/com1` reads from them. The shell's `dev` command lists drivers and writes to them (`dev`, `dev write com1 ...`). The active terminal size is tracked by `console_columns()`/`console_rows()`
   (framebuffer grid or fixed VGA 80x25) and published to the shell as
   `$COLUMNS`/`$LINES` and `stty size`; ring-3 programs can query it via
   `ioctl(TIOCGWINSZ)`.

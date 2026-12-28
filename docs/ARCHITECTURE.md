@@ -135,6 +135,13 @@ four page directories).
   `driver_read()`/`driver_write()`. `driver_foreach()` iterates all registered
   drivers. This is the foundation for device nodes (`/dev/*`). The shell's
   `dev` command lists drivers and writes to them (`dev`, `dev write com1 ...`).
+- **Virtual /dev filesystem** (`kernel/include/ucs/devfs.h`,
+  `kernel/drivers/devfs.c`): exposes registered drivers as device nodes under
+  `/dev`. `devfs_init()` populates `/dev` from currently registered drivers;
+  `devfs_add_driver()` adds drivers registered later. `devfs_list()` lists
+  `/dev` entries, `devfs_lookup()` finds a device by name, and
+  `devfs_read()`/`devfs_write()` dispatch to the driver's ops. The shell's
+  `ls /dev` lists device nodes and `cat /dev/<name>` reads from a device.
 - **Console** (`kernel/console.c`): terminal abstraction used by the shell.
   Writes go to VGA, the framebuffer when active, and serial (with CRLF
   translation on serial); input polls the PS/2 keyboard buffer and COM1,

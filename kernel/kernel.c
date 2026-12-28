@@ -1,6 +1,7 @@
 #include <ucs/kernel.h>
 #include <moonshine/bootinfo.h>
 #include <ucs/console.h>
+#include <ucs/devfs.h>
 #include <ucs/driver.h>
 #include <ucs/framebuffer.h>
 #include <ucs/kprintf.h>
@@ -122,6 +123,9 @@ void kernel_main(const struct moonshine_bootinfo *bi)
      * serial driver's init op is idempotent (re-configures the UART). */
     driver_register(&serial_driver);
     driver_init_all();
+
+    /* Populate the virtual /dev filesystem with registered drivers. */
+    devfs_init();
 
     if (bi != (const struct moonshine_bootinfo *)(uintptr_t)MOONSHINE_BOOTINFO_ADDR ||
         bi->magic != MOONSHINE_BOOTINFO_MAGIC ||

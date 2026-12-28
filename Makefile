@@ -118,6 +118,7 @@ KERNEL_C_SRCS := \
 	kernel/drivers/framebuffer.c \
 	kernel/drivers/font8x16.c \
 	kernel/drivers/driver.c \
+	kernel/drivers/devfs.c \
 	kernel/drivers/serial.c \
 	kernel/drivers/keyboard.c \
 	kernel/drivers/ata.c \

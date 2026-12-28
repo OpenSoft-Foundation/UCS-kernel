@@ -5,7 +5,6 @@ Add process list and such
 Multiple terminal support
 Write a compiler
 Use EXT4 filesystem and utilize execute flags
-Add /dev/ like Linux
 Add permission levels, with 0 being full permissions
 Add groups like Linux
 
@@ -31,7 +30,7 @@ Target: first stable release, tagged `v0.3` and published as `Lenix v0.3`.
 - [ ] Writable EXT4 filesystem with execute flags
 - [ ] Persistent `pkgman` manifests and repository configuration on disk
 - [x] Write generic drivers
-- [ ] Add Linux-like `/dev`
+- [x] Add Linux-like `/dev`
 
 ### Networking
 - [ ] Add networking support
