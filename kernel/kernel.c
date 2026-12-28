@@ -1,9 +1,11 @@
 #include <ucs/kernel.h>
 #include <moonshine/bootinfo.h>
 #include <ucs/console.h>
+#include <ucs/driver.h>
 #include <ucs/framebuffer.h>
 #include <ucs/kprintf.h>
 #include <ucs/klog.h>
+#include <ucs/serial.h>
 #include <ucs/string.h>
 #include <ucs/cpu.h>
 #include <ucs/gdt.h>
@@ -115,6 +117,12 @@ void kernel_main(const struct moonshine_bootinfo *bi)
     console_init();
     klog_init();
 
+    /* Register generic device drivers and initialize them. serial_init()
+     * was already called by console_init() for early console output; the
+     * serial driver's init op is idempotent (re-configures the UART). */
+    driver_register(&serial_driver);
+    driver_init_all();
+
     if (bi != (const struct moonshine_bootinfo *)(uintptr_t)MOONSHINE_BOOTINFO_ADDR ||
         bi->magic != MOONSHINE_BOOTINFO_MAGIC ||
         bi->version != MOONSHINE_BOOTINFO_VERSION) {
@@ -169,7 +177,8 @@ void kernel_main(const struct moonshine_bootinfo *bi)
     pic_unmask(PIC_IRQ_KEYBOARD);
 
     kprintf("IDT/PIC:  ready, timer at %u Hz\n", timer_hz());
-    kprintf("Input:    PS/2 keyboard + COM1 serial\n");
+    kprintf("Input:    PS/2 keyboard + COM1 serial (%d registered driver%s)\n",
+            driver_count(), driver_count() == 1 ? "" : "s");
     kprintf("Boot: [ OK ] IDT/PIC/timer/keyboard ready\n");
     kprintf("Boot: [ OK ] syscall entry enabled\n");
     kprintf("\n");

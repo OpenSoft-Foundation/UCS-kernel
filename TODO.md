@@ -1,5 +1,4 @@
 To-do:
-Write generic drivers
 Add networking
 Multi-user support
 Add process list and such
@@ -31,7 +30,7 @@ Target: first stable release, tagged `v0.3` and published as `Lenix v0.3`.
 ### Storage and devices
 - [ ] Writable EXT4 filesystem with execute flags
 - [ ] Persistent `pkgman` manifests and repository configuration on disk
-- [ ] Write generic drivers
+- [x] Write generic drivers
 - [ ] Add Linux-like `/dev`
 
 ### Networking

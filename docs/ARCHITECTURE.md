@@ -123,7 +123,18 @@ four page directories).
   scrolling, cursor tracking, backspace/newline handling, and basic scrolling.
   It stays active as the framebuffer fallback and is mirrored alongside it.
 - **Serial** (`kernel/drivers/serial.c`): COM1 (`0x3F8`) initialized to
-  115200 8N1; polling transmit and non-blocking receive.
+  115200 8N1; polling transmit and non-blocking receive. COM1 is also wrapped
+  as a generic driver named `"com1"` (blocking read + write) through the
+  driver framework below.
+- **Generic driver framework** (`kernel/include/ucs/driver.h`,
+  `kernel/drivers/driver.c`): a common interface for device drivers. Each
+  driver exposes a name, an optional private state pointer, and operations
+  (`init`, `read`, `write`, `ioctl`, `cleanup`). Drivers are registered with
+  `driver_register()`, looked up by name with `driver_lookup()`, initialized
+  in bulk with `driver_init_all()`, and read/written through
+  `driver_read()`/`driver_write()`. `driver_foreach()` iterates all registered
+  drivers. This is the foundation for device nodes (`/dev/*`). The shell's
+  `dev` command lists drivers and writes to them (`dev`, `dev write com1 ...`).
 - **Console** (`kernel/console.c`): terminal abstraction used by the shell.
   Writes go to VGA, the framebuffer when active, and serial (with CRLF
   translation on serial); input polls the PS/2 keyboard buffer and COM1,
