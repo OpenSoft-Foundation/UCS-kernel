@@ -21,6 +21,8 @@
 #include <ucs/shell.h>
 #include <ucs/fs.h>
 #include <ucs/jobs.h>
+#include <ucs/pci.h>
+#include <ucs/virtio_net.h>
 #include <stdarg.h>
 
 /* MSRs for fast system call entry (Intel x86-64). */
@@ -195,11 +197,24 @@ void kernel_main(const struct moonshine_bootinfo *bi)
     fs_init();
     kprintf("Boot: [ OK ] filesystem initialized\n");
 
+    /* Networking: probe for a virtio-net NIC. */
+    if (virtio_net_init() == 0) {
+        kprintf("Boot: [ OK ] virtio-net initialized\n");
+    } else {
+        kprintf("Boot: [ -- ] no virtio-net NIC found\n");
+    }
+
     job_queue_init(&job_queue);
     job_queue_add(&job_queue, job_startup, NULL, 0xFFFFFFFFu);   // run once immediately
     job_queue_add(&job_queue, job_heartbeat, (void *)(uintptr_t)6000, 6000); // every ~60 sec
     kprintf("Boot: [ OK ] job queue initialized\n");
     kprintf("Hostname: %s\n", g_hostname);
+    /* PCI bus scan diagnostic. */
+    {
+        /* Count and print PCI devices. */
+        extern void pci_print_devices(void);
+        pci_print_devices();
+    }
     kprintf("Boot: [ OK ] kernel ready\n");
 
     /* Boot diagnostics come first; the UCS about banner closes the boot log. */

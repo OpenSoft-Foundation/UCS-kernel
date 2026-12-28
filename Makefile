@@ -119,6 +119,8 @@ KERNEL_C_SRCS := \
 	kernel/drivers/font8x16.c \
 	kernel/drivers/driver.c \
 	kernel/drivers/devfs.c \
+	kernel/drivers/pci.c \
+	kernel/drivers/virtio_net.c \
 	kernel/drivers/serial.c \
 	kernel/drivers/keyboard.c \
 	kernel/drivers/ata.c \
