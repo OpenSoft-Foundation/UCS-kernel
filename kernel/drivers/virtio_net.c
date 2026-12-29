@@ -77,6 +77,12 @@ static struct virtqueue rxq, txq;
 static uint8_t rx_bufs[QUEUE_SIZE][2048];
 static uint16_t tx_next = 0;   /* next tx descriptor slot to use */
 
+/* Virtqueue regions: desc + avail + used for each queue, carved out of a
+ * static area so they never come out of the general heap (which stays clean
+ * for kmalloc/kfree users such as heaptest). Each region is one 4 KiB page. */
+static uint8_t vq_regions[2][4096];
+static int vq_region_next;
+
 /* Post a single RX buffer to the RX virtqueue so the device can DMA frames
  * into it. */
 static void virtio_net_post_rx_buf(uint16_t idx)
@@ -105,9 +111,11 @@ static int setup_queue(struct virtqueue *q, uint16_t idx)
 
     /* Legacy virtio expects a single contiguous region holding desc, avail
      * and used. desc: 16*16=256 bytes, avail: 2+2+2*16=36 bytes, used:
-     * 2+2+8*16=132 bytes. All well under one 4 KiB page. */
-    void *region = kmalloc(4096);
-    if (!region) return -1;
+     * 2+2+8*16=132 bytes. All well under one 4 KiB page. Carve regions out
+     * of a static area so they never come out of the general heap. */
+    if (vq_region_next >= 2)
+        return -1;
+    void *region = vq_regions[vq_region_next++];
     memset(region, 0, 4096);
 
     q->desc  = (struct vring_desc *)region;

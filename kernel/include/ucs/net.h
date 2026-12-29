@@ -88,9 +88,12 @@ void net_poll(void);
 /* Send an ARP request for `target_ip`. */
 void net_arp_request(const uint8_t target_ip[4]);
 
-/* Send an IPv4 packet to `dst_ip` with protocol `proto`. */
+/* Send an IPv4 packet to `dst_ip` with protocol `proto`. Returns 0 on success. */
 int net_ip_send(const uint8_t dst_ip[4], uint8_t proto,
                 const void *payload, size_t len);
+
+/* Send an ICMP echo request (ping) to `dst_ip`; returns 0 on success. */
+int net_ping(const uint8_t dst_ip[4]);
 
 /* Current static configuration (set by net_init). */
 extern uint8_t net_ip_addr[4];

@@ -2,6 +2,8 @@
 #include <ucs/virtio_net.h>
 #include <ucs/kprintf.h>
 #include <ucs/string.h>
+#include <ucs/timer.h>
+#include <ucs/cpu.h>
 #include <stdbool.h>
 
 /* ------------------------------------------------------------------ */
@@ -235,9 +237,6 @@ static void arp_input(const uint8_t *pkt, size_t len)
 
     /* Only handle requests targeted at us. */
     if (ntohs(ah->oper) == ARP_OP_REPLY) {
-        kprintf("net: ARP reply from %u.%u.%u.%u (%02x:%02x:%02x:%02x:%02x:%02x)\n",
-                ah->spa[0], ah->spa[1], ah->spa[2], ah->spa[3],
-                ah->sha[0], ah->sha[1], ah->sha[2], ah->sha[3], ah->sha[4], ah->sha[5]);
         return;
     }
     if (ntohs(ah->oper) != ARP_OP_REQUEST)
@@ -337,6 +336,89 @@ int net_ip_send(const uint8_t dst_ip[4], uint8_t proto,
     memcpy(frame + sizeof(*ih), payload, len);
 
     return eth_output(nh_mac, ETH_TYPE_IP, frame, sizeof(*ih) + len);
+}
+
+/* ------------------------------------------------------------------ */
+/* ICMP echo request (ping).                                          */
+/* ------------------------------------------------------------------ */
+
+static uint16_t ping_seq = 0;
+static uint16_t ping_id = 0xABCD;
+
+/* Send one ICMP echo request and wait (blocking, polling the NIC) for the
+ * echo reply. Returns 0 on success, -1 on failure/timeout. */
+int net_ping(const uint8_t dst_ip[4])
+{
+    if (!virtio_net_present())
+        return -1;
+
+    uint8_t nh[4];
+    ip_next_hop(dst_ip, nh);
+
+    uint8_t nh_mac[6];
+    if (arp_table_lookup(nh, nh_mac) != 0) {
+        net_arp_request(nh);
+        kprintf("net: ping %u.%u.%u.%u: resolving %u.%u.%u.%u\n",
+                dst_ip[0], dst_ip[1], dst_ip[2], dst_ip[3],
+                nh[0], nh[1], nh[2], nh[3]);
+        return -1;
+    }
+
+    uint16_t seq = ++ping_seq;
+    uint8_t buf[64];
+    memset(buf, 0xAA, sizeof(buf));
+    struct icmp_hdr *ic = (struct icmp_hdr *)buf;
+    ic->type = ICMP_ECHO_REQUEST;
+    ic->code = 0;
+    ic->checksum = 0;
+    ic->id = htons(ping_id);
+    ic->seq = htons(seq);
+    size_t plen = sizeof(buf);
+    ic->checksum = checksum16(buf, plen);
+
+    if (net_ip_send(dst_ip, IP_PROTO_ICMP, buf, plen) != 0)
+        return -1;
+
+    /* Poll for the echo reply for up to 2 seconds. */
+    uint64_t start = timer_ticks();
+    uint64_t deadline = start + 2ULL * timer_hz();
+    for (;;) {
+        const uint8_t *frame;
+        int len = virtio_net_rx_poll(&frame);
+        if (len > 0 &&
+            len >= (int)(sizeof(struct eth_hdr) + sizeof(struct ip_hdr) +
+                         sizeof(struct icmp_hdr))) {
+            const struct eth_hdr *eh = (const struct eth_hdr *)frame;
+            if (ntohs(eh->type) == ETH_TYPE_IP) {
+                const struct ip_hdr *ih =
+                    (const struct ip_hdr *)(frame + sizeof(*eh));
+                if (ih->proto == IP_PROTO_ICMP &&
+                    ipv4_eq(ih->src, dst_ip) &&
+                    ipv4_eq(ih->dst, net_ip_addr)) {
+                    const struct icmp_hdr *icr =
+                        (const struct icmp_hdr *)((const uint8_t *)ih +
+                                                  sizeof(*ih));
+                    if (icr->type == ICMP_ECHO_REPLY &&
+                        ntohs(icr->id) == ping_id &&
+                        ntohs(icr->seq) == seq) {
+                        uint64_t rtt_ms =
+                            ((timer_ticks() - start) * 1000ULL) / timer_hz();
+                        kprintf("net: %u.%u.%u.%u: icmp_seq=%u ttl=%u time=%llu ms\n",
+                                dst_ip[0], dst_ip[1], dst_ip[2], dst_ip[3],
+                                seq, ih->ttl,
+                                (unsigned long long)rtt_ms);
+                        return 0;
+                    }
+                }
+            }
+        }
+        if (timer_ticks() >= deadline) {
+            kprintf("net: %u.%u.%u.%u: ping seq=%u timeout\n",
+                    dst_ip[0], dst_ip[1], dst_ip[2], dst_ip[3], seq);
+            return -1;
+        }
+        cpu_idle();
+    }
 }
 
 static void ip_input(const uint8_t *pkt, size_t len)
