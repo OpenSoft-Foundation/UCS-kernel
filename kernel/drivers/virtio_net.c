@@ -72,17 +72,28 @@ static uint8_t mac[6];
 
 static struct virtqueue rxq, txq;
 
-/* Page-aligned allocation helper. */
-static void *alloc_page(void)
+/* RX buffers: one per descriptor, 2048 bytes each (enough for an Ethernet
+ * frame). virtio_net owns these; net.c reads them via virtio_net_rx_poll(). */
+static uint8_t rx_bufs[QUEUE_SIZE][2048];
+static uint16_t tx_next = 0;   /* next tx descriptor slot to use */
+
+/* Post a single RX buffer to the RX virtqueue so the device can DMA frames
+ * into it. */
+static void virtio_net_post_rx_buf(uint16_t idx)
 {
-    /* Use kmalloc with 4096 alignment-ish; heap is page aligned already-ish.
-     * We'll just kmalloc and memset. */
-    void *p = kmalloc(4096);
-    if (p) memset(p, 0, 4096);
-    return p;
+    rxq.desc[idx].addr  = (uint64_t)(uintptr_t)rx_bufs[idx];
+    rxq.desc[idx].len   = 2048;
+    rxq.desc[idx].flags = VRING_DESC_F_WRITE;
+    rxq.desc[idx].next  = 0;
+    /* Ensure descriptor writes are visible before we publish avail->idx. */
+    __asm__ volatile("" ::: "memory");
+    rxq.avail->ring[rxq.avail->idx % rxq.size] = idx;
+    __asm__ volatile("" ::: "memory");
+    rxq.avail->idx++;
 }
 
-/* Virtqueue setup: allocate desc/avail/used in contiguous memory. */
+/* Virtqueue setup: allocate desc/avail/used in one contiguous region and tell
+ * the device its physical page number. */
 static int setup_queue(struct virtqueue *q, uint16_t idx)
 {
     /* Select queue. */
@@ -92,45 +103,22 @@ static int setup_queue(struct virtqueue *q, uint16_t idx)
     if (num > QUEUE_SIZE) num = QUEUE_SIZE;
     q->size = num;
 
-    /* Allocate contiguous region: desc (16*16=256), avail (2+2+2*16=36), used (2+2+8*16=132). */
-    /* Use 3 pages to be safe. */
-    void *mem = alloc_page(); /* desc page */
-    void *mem2 = alloc_page(); /* avail page */
-    void *mem3 = alloc_page(); /* used page */
-    if (!mem || !mem2 || !mem3) return -1;
+    /* Legacy virtio expects a single contiguous region holding desc, avail
+     * and used. desc: 16*16=256 bytes, avail: 2+2+2*16=36 bytes, used:
+     * 2+2+8*16=132 bytes. All well under one 4 KiB page. */
+    void *region = kmalloc(4096);
+    if (!region) return -1;
+    memset(region, 0, 4096);
 
-    q->desc  = (struct vring_desc *)mem;
-    q->avail = (struct vring_avail *)mem2;
-    q->used  = (struct vring_used *)mem3;
+    q->desc  = (struct vring_desc *)region;
+    q->avail = (struct vring_avail *)((uint8_t *)region + q->size * 16);
+    q->used  = (struct vring_used *)((uint8_t *)region + 4096 - sizeof(struct vring_used));
     memset(q->desc, 0, 4096);
     memset(q->avail, 0, 4096);
     memset(q->used, 0, 4096);
     q->last_used_idx = 0;
 
-    /* Tell device the PFN (physical page number of desc). Identity-mapped. */
-    uint32_t pfn = (uint32_t)((uintptr_t)q->desc >> 12);
-    /* Legacy virtio: QUEUE_PFN expects a single contiguous region where
-     * desc/avail/used are laid out; but our split allocation won't work for
-     * legacy. For simplicity we use a single page region. */
-    /* Re-do: use single contiguous allocation. */
-    (void)pfn;
-    /* Allocate one contiguous block big enough. */
-    /* We'll just use mem as combined; recompute offsets. */
-    /* For legacy, device expects: desc at base, avail at base+desc_size, used at aligned. */
-    /* Simpler: allocate 3 pages and tell PFN of desc page; device computes
-     * avail/used offsets internally? No, legacy uses fixed layout within one
-     * contiguous region. Let's allocate a single 8KB region. */
-    void *region = kmalloc(8192);
-    if (!region) return -1;
-    memset(region, 0, 8192);
-    q->desc  = (struct vring_desc *)region;
-    q->avail = (struct vring_avail *)((uint8_t *)region + num * 16);
-    q->used  = (struct vring_used *)((uint8_t *)region + 4096); /* page aligned */
-    /* Ensure used is page-aligned: 4096 boundary above. desc+avail < 4096 for 16 entries (256+36=292). Good. */
-    memset(q->desc, 0, 4096);
-    memset(q->avail, 0, 4096);
-    memset(q->used, 0, 4096);
-
+    /* Tell the device the PFN of the (identity-mapped) contiguous region. */
     outl(io_base + VIRTIO_PCI_QUEUE_PFN, (uint32_t)((uintptr_t)region >> 12));
     return 0;
 }
@@ -179,6 +167,11 @@ int virtio_net_init(void)
     if (setup_queue(&rxq, 0) != 0) { kprintf("virtio-net: rx queue setup failed\n"); return -1; }
     if (setup_queue(&txq, 1) != 0) { kprintf("virtio-net: tx queue setup failed\n"); return -1; }
 
+    /* Post RX buffers so the device can DMA frames into them. */
+    for (uint16_t i = 0; i < rxq.size; i++)
+        virtio_net_post_rx_buf(i);
+    outw(io_base + VIRTIO_PCI_QUEUE_NOTIFY, 0);
+
     /* Mark driver OK. */
     outb(io_base + VIRTIO_PCI_STATUS,
          VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER | VIRTIO_CONFIG_S_DRIVER_OK);
@@ -196,36 +189,46 @@ const uint8_t *virtio_net_mac(void) { return mac; }
 int virtio_net_tx(const void *frame, size_t len)
 {
     if (!present) return -1;
-    /* Use descriptor 0 of txq. */
-    /* Simple: put frame in a buffer, add to avail ring, notify. */
-    static uint8_t txbuf[2048];
     if (len > 2048) return -1;
-    memcpy(txbuf, frame, len);
 
-    txq.desc[0].addr = (uint64_t)(uintptr_t)txbuf;
-    txq.desc[0].len = (uint32_t)len;
-    txq.desc[0].flags = 0;
-    txq.desc[0].next = 0;
+    /* Use the next tx descriptor slot, cycling through the ring. Frames are
+     * passed by pointer; the caller must keep the buffer alive until the
+     * device consumes it (low-traffic use, so overwriting is acceptable). */
+    uint16_t slot = tx_next % txq.size;
 
-    txq.avail->ring[txq.avail->idx % QUEUE_SIZE] = 0;
-    /* memory barrier */
+    txq.desc[slot].addr  = (uint64_t)(uintptr_t)frame;
+    txq.desc[slot].len   = (uint32_t)len;
+    txq.desc[slot].flags = 0;
+    txq.desc[slot].next  = 0;
+    __asm__ volatile("" ::: "memory");
+    txq.avail->ring[txq.avail->idx % txq.size] = slot;
     __asm__ volatile("" ::: "memory");
     txq.avail->idx++;
 
+    tx_next++;
     outw(io_base + VIRTIO_PCI_QUEUE_NOTIFY, 1);
     return 0;
 }
 
-int virtio_net_rx(void *buf, size_t cap)
+/* Poll for a received frame. Returns the number of bytes received and sets
+ * *out to point at the frame (in virtio_net-owned storage, valid until the
+ * next poll). Returns 0 if no frame is available, -1 if not initialized. */
+int virtio_net_rx_poll(const uint8_t **out)
 {
     if (!present) return -1;
-    /* Check used ring. */
-    if (rxq.used->idx == rxq.last_used_idx) return 0;
-    uint32_t id = rxq.used->ring[rxq.last_used_idx % QUEUE_SIZE].id;
-    uint32_t len = rxq.used->ring[rxq.last_used_idx % QUEUE_SIZE].len;
+    if (out) *out = NULL;
+    if (rxq.used->idx == rxq.last_used_idx)
+        return 0;
+
+    uint16_t id = rxq.used->ring[rxq.last_used_idx % rxq.size].id;
+    uint32_t len = rxq.used->ring[rxq.last_used_idx % rxq.size].len;
     rxq.last_used_idx++;
-    if (len > cap) len = (uint32_t)cap;
-    /* We didn't actually set up RX buffers; return 0. */
-    (void)id; (void)buf; (void)len;
-    return 0;
+
+    if (out) *out = rx_bufs[id];
+
+    /* Re-post the buffer so the device can reuse it, then notify. */
+    virtio_net_post_rx_buf(id);
+    outw(io_base + VIRTIO_PCI_QUEUE_NOTIFY, 0);
+
+    return (int)len;
 }

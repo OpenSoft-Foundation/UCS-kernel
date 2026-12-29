@@ -23,6 +23,7 @@
 #include <ucs/jobs.h>
 #include <ucs/pci.h>
 #include <ucs/virtio_net.h>
+#include <ucs/net.h>
 #include <stdarg.h>
 
 /* MSRs for fast system call entry (Intel x86-64). */
@@ -197,8 +198,9 @@ void kernel_main(const struct moonshine_bootinfo *bi)
     fs_init();
     kprintf("Boot: [ OK ] filesystem initialized\n");
 
-    /* Networking: probe for a virtio-net NIC. */
+    /* Networking: probe for a virtio-net NIC and bring up the stack. */
     if (virtio_net_init() == 0) {
+        net_init();
         kprintf("Boot: [ OK ] virtio-net initialized\n");
     } else {
         kprintf("Boot: [ -- ] no virtio-net NIC found\n");

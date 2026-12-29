@@ -121,6 +121,7 @@ KERNEL_C_SRCS := \
 	kernel/drivers/devfs.c \
 	kernel/drivers/pci.c \
 	kernel/drivers/virtio_net.c \
+	kernel/drivers/net.c \
 	kernel/drivers/serial.c \
 	kernel/drivers/keyboard.c \
 	kernel/drivers/ata.c \
