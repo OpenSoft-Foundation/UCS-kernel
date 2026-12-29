@@ -67,6 +67,58 @@ struct icmp_hdr {
     uint16_t seq;        /* nbo */
 } __attribute__((packed));
 
+/* UDP header. */
+struct udp_hdr {
+    uint16_t src_port;   /* nbo */
+    uint16_t dst_port;   /* nbo */
+    uint16_t length;     /* nbo: header + data */
+    uint16_t checksum;   /* nbo: 0 = not computed */
+} __attribute__((packed));
+
+/* ------------------------------------------------------------------ */
+/* UDP sockets: a tiny fixed-size socket table with per-socket receive */
+/* queues. Ports are in host byte order in the API.                    */
+/* ------------------------------------------------------------------ */
+
+#define NET_UDP_MAX_SOCKETS   8
+#define NET_UDP_RECVQ_LEN     4     /* packets queued per socket */
+#define NET_UDP_MAX_DGRAM     1472  /* payload limit (1500 - IP - UDP hdr) */
+
+struct udp_dgram {
+    uint8_t  src_ip[4];
+    uint16_t src_port;
+    uint16_t len;                     /* payload length */
+    uint8_t  data[NET_UDP_MAX_DGRAM];
+};
+
+/* Bind a UDP socket to a local port. Returns a socket id >= 0, or -1. */
+int net_udp_bind(uint16_t port);
+
+/* Look up the socket bound to `port`. Returns socket id or -1. */
+int net_udp_socket(uint16_t port);
+
+/* Send a datagram to dst_ip:dst_port (host byte order port) from the
+ * socket's local port. Returns 0 on success. */
+int net_udp_send(int sock, const uint8_t dst_ip[4], uint16_t dst_port,
+                 const void *data, size_t len);
+
+/* Receive the next queued datagram for `sock` (non-blocking). Returns
+ * payload length, copies up to cap bytes into buf, and fills src_ip and
+ * src_port. Returns -1 if the queue is empty or sock is invalid. */
+int net_udp_recv(int sock, void *buf, size_t cap,
+                 uint8_t src_ip[4], uint16_t *src_port);
+
+/* Release a UDP socket (unbinding its port). */
+void net_udp_close(int sock);
+
+/* Print bound UDP sockets (for the netstat/udp list shell command). */
+void net_udp_list(void);
+
+/* Send a UDP datagram without a pre-bound socket (one-shot, from an
+ * ephemeral port). Returns 0 on success. */
+int net_udp_sendto(const uint8_t dst_ip[4], uint16_t dst_port,
+                   const void *data, size_t len);
+
 /* Convert dotted-decimal string to a 4-byte IP (network byte order).
  * Returns 0 on failure. */
 int ipv4_aton(const char *str, uint8_t out[4]);

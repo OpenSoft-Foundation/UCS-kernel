@@ -7,7 +7,7 @@ Write a compiler
 Use EXT4 filesystem and utilize execute flags
 Add permission levels, with 0 being full permissions
 Add groups like Linux
-
+Organize /dev/ by by device connection type
 
 Instructions:
 Delete lines that have been accomplished.

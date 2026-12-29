@@ -257,6 +257,12 @@ static void arp_input(const uint8_t *pkt, size_t len)
 /* ------------------------------------------------------------------ */
 
 static void icmp_echo_reply(const uint8_t *pkt, size_t len,
+                            const uint8_t src_ip[4]);
+
+static void udp_input(const uint8_t *pkt, size_t len,
+                      const uint8_t src_ip[4], const uint8_t dst_ip[4]);
+
+static void icmp_echo_reply(const uint8_t *pkt, size_t len,
                             const uint8_t src_ip[4])
 {
     if (len < sizeof(struct icmp_hdr))
@@ -312,7 +318,6 @@ int net_ip_send(const uint8_t dst_ip[4], uint8_t proto,
         kprintf("net: ARP probe for next-hop %u.%u.%u.%u before sending\n",
                 nh[0], nh[1], nh[2], nh[3]);
         net_arp_request(nh);
-        return -1;
     }
 
     uint8_t frame[1500];
@@ -449,9 +454,202 @@ static void ip_input(const uint8_t *pkt, size_t len)
     case IP_PROTO_ICMP:
         icmp_echo_reply(payload, payload_len, ih->src);
         break;
+    case IP_PROTO_UDP:
+        udp_input(payload, payload_len, ih->src, ih->dst);
+        break;
     default:
         break;
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* UDP sockets.                                                       */
+/* ------------------------------------------------------------------ */
+
+static struct udp_socket {
+    uint16_t port;           /* local port (host order), 0 = free */
+    struct udp_dgram recvq[NET_UDP_RECVQ_LEN];
+    int q_head, q_tail, q_cnt;
+} udp_sockets[NET_UDP_MAX_SOCKETS];
+
+static int udp_ephemeral_next = 1024;
+
+static void udp_sockets_init(void)
+{
+    memset(udp_sockets, 0, sizeof(udp_sockets));
+}
+
+int net_udp_bind(uint16_t port)
+{
+    /* Check if port is already bound. */
+    for (int i = 0; i < NET_UDP_MAX_SOCKETS; i++) {
+        if (udp_sockets[i].port == port)
+            return -1;
+    }
+    for (int i = 0; i < NET_UDP_MAX_SOCKETS; i++) {
+        if (udp_sockets[i].port == 0) {
+            udp_sockets[i].port = port;
+            udp_sockets[i].q_head = udp_sockets[i].q_tail = udp_sockets[i].q_cnt = 0;
+            return i;
+        }
+    }
+    return -1;
+}
+
+int net_udp_socket(uint16_t port)
+{
+    for (int i = 0; i < NET_UDP_MAX_SOCKETS; i++) {
+        if (udp_sockets[i].port == port)
+            return i;
+    }
+    return -1;
+}
+
+void net_udp_close(int sock)
+{
+    if (sock >= 0 && sock < NET_UDP_MAX_SOCKETS)
+        udp_sockets[sock].port = 0;
+}
+
+/* Checksum for UDP pseudo-header + header + data. */
+static uint16_t udp_checksum(const uint8_t src[4], const uint8_t dst[4],
+                             uint8_t proto, const void *udp_hdr_data, size_t udp_len)
+{
+    uint32_t sum = 0;
+    /* Pseudo-header: src IP, dst IP, zero, proto, UDP length. */
+    sum += (uint16_t)((src[0] << 8) | src[1]);
+    sum += (uint16_t)((src[2] << 8) | src[3]);
+    sum += (uint16_t)((dst[0] << 8) | dst[1]);
+    sum += (uint16_t)((dst[2] << 8) | dst[3]);
+    sum += (uint16_t)(proto << 8);           /* zero + proto */
+    sum += (uint16_t)(udp_len >> 8);
+    sum += (uint16_t)(udp_len & 0xFF);
+    /* UDP header + data. */
+    sum += checksum_sum(udp_hdr_data, udp_len, 0);
+    while (sum >> 16)
+        sum = (sum & 0xFFFFu) + (sum >> 16);
+    return (uint16_t)~sum;
+}
+
+int net_udp_send(int sock, const uint8_t dst_ip[4], uint16_t dst_port,
+                 const void *data, size_t len)
+{
+    if (sock < 0 || sock >= NET_UDP_MAX_SOCKETS || udp_sockets[sock].port == 0)
+        return -1;
+    if (len > NET_UDP_MAX_DGRAM)
+        return -1;
+
+    uint8_t frame[1500];
+    struct udp_hdr *uh = (struct udp_hdr *)(frame + sizeof(struct ip_hdr));
+    uh->src_port = htons(udp_sockets[sock].port);
+    uh->dst_port = htons(dst_port);
+    uh->length = htons((uint16_t)(sizeof(struct udp_hdr) + len));
+    uh->checksum = 0;
+    memcpy((uint8_t *)uh + sizeof(struct udp_hdr), data, len);
+
+    /* Compute checksum over pseudo-header + UDP header + data. */
+    size_t udp_len = sizeof(struct udp_hdr) + len;
+    uh->checksum = udp_checksum(net_ip_addr, dst_ip, IP_PROTO_UDP, uh, udp_len);
+
+    return net_ip_send(dst_ip, IP_PROTO_UDP, uh, udp_len);
+}
+
+int net_udp_sendto(const uint8_t dst_ip[4], uint16_t dst_port,
+                   const void *data, size_t len)
+{
+    if (len > NET_UDP_MAX_DGRAM)
+        return -1;
+    uint16_t sport = udp_ephemeral_next++;
+    if (udp_ephemeral_next < 1024 || udp_ephemeral_next >= 65535)
+        udp_ephemeral_next = 1024;
+
+    uint8_t frame[1500];
+    struct udp_hdr *uh = (struct udp_hdr *)(frame + sizeof(struct ip_hdr));
+    uh->src_port = htons(sport);
+    uh->dst_port = htons(dst_port);
+    uh->length = htons((uint16_t)(sizeof(struct udp_hdr) + len));
+    uh->checksum = 0;
+    memcpy((uint8_t *)uh + sizeof(struct udp_hdr), data, len);
+
+    size_t udp_len = sizeof(struct udp_hdr) + len;
+    uh->checksum = udp_checksum(net_ip_addr, dst_ip, IP_PROTO_UDP, uh, udp_len);
+
+    return net_ip_send(dst_ip, IP_PROTO_UDP, uh, udp_len);
+}
+
+/* Enqueue a datagram into the socket's receive queue. */
+static void udp_enqueue(int sock, const uint8_t src_ip[4], uint16_t src_port,
+                        const void *data, size_t len)
+{
+    struct udp_socket *s = &udp_sockets[sock];
+    if (s->q_cnt >= NET_UDP_RECVQ_LEN)
+        return;  /* drop if full */
+    struct udp_dgram *d = &s->recvq[s->q_tail];
+    memcpy(d->src_ip, src_ip, 4);
+    d->src_port = src_port;
+    d->len = (len > NET_UDP_MAX_DGRAM) ? NET_UDP_MAX_DGRAM : (uint16_t)len;
+    memcpy(d->data, data, d->len);
+    s->q_tail = (s->q_tail + 1) % NET_UDP_RECVQ_LEN;
+    s->q_cnt++;
+}
+
+int net_udp_recv(int sock, void *buf, size_t cap,
+                 uint8_t src_ip[4], uint16_t *src_port)
+{
+    if (sock < 0 || sock >= NET_UDP_MAX_SOCKETS || udp_sockets[sock].port == 0)
+        return -1;
+    struct udp_socket *s = &udp_sockets[sock];
+    if (s->q_cnt == 0)
+        return -1;
+    struct udp_dgram *d = &s->recvq[s->q_head];
+    size_t copy_len = d->len > cap ? cap : d->len;
+    memcpy(buf, d->data, copy_len);
+    if (src_ip) memcpy(src_ip, d->src_ip, 4);
+    if (src_port) *src_port = d->src_port;
+    s->q_head = (s->q_head + 1) % NET_UDP_RECVQ_LEN;
+    s->q_cnt--;
+    return (int)copy_len;
+}
+
+void net_udp_list(void)
+{
+    for (int i = 0; i < NET_UDP_MAX_SOCKETS; i++) {
+        if (udp_sockets[i].port != 0) {
+            kprintf("udp: socket %d port=%u q_cnt=%d\n", i, udp_sockets[i].port, udp_sockets[i].q_cnt);
+        }
+    }
+}
+
+static void udp_input(const uint8_t *pkt, size_t len,
+                      const uint8_t src_ip[4], const uint8_t dst_ip[4])
+{
+    if (len < sizeof(struct udp_hdr))
+        return;
+    const struct udp_hdr *uh = (const struct udp_hdr *)pkt;
+    uint16_t dst_port = ntohs(uh->dst_port);
+    uint16_t src_port = ntohs(uh->src_port);
+    size_t data_len = ntohs(uh->length);
+    if (data_len < sizeof(struct udp_hdr) || data_len > len)
+        return;
+    size_t payload_len = data_len - sizeof(struct udp_hdr);
+    const uint8_t *payload = pkt + sizeof(struct udp_hdr);
+
+    /* Checksum verification (optional - skip if zero). */
+    if (uh->checksum != 0) {
+        uint16_t calc = udp_checksum(src_ip, dst_ip, IP_PROTO_UDP, uh, data_len);
+        if (calc != 0)
+            return;  /* bad checksum */
+    }
+
+    int sock = net_udp_socket(dst_port);
+    if (sock < 0)
+        return;  /* no listener */
+
+    kprintf("net: UDP %u.%u.%u.%u:%u -> %u.%u.%u.%u:%u len=%zu\n",
+            src_ip[0], src_ip[1], src_ip[2], src_ip[3], src_port,
+            dst_ip[0], dst_ip[1], dst_ip[2], dst_ip[3], dst_port, payload_len);
+
+    udp_enqueue(sock, src_ip, src_port, payload, payload_len);
 }
 
 /* ------------------------------------------------------------------ */
@@ -463,6 +661,7 @@ void net_init(void)
     const uint8_t *mac = virtio_net_mac();
     memcpy(net_hw_addr, mac, 6);
     arp_table_init();
+    udp_sockets_init();
 
     kprintf("net: static IP %u.%u.%u.%u/24, gateway %u.%u.%u.%u, MAC %02x:%02x:%02x:%02x:%02x:%02x\n",
             net_ip_addr[0], net_ip_addr[1], net_ip_addr[2], net_ip_addr[3],
